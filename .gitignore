@@ -7,3 +7,11 @@
 .idea/Backend.iml
 users/__pycache__/__init__.cpython-313.pyc
 /users/__pycache__
+.idea/Backend.iml
+/tests/__pycache__
+/tests/users/__pycache__
+/tests/vehicles/__pycache__
+/tests/vehicles/__pycache__
+/tests/vehicles/__pycache__
+/users/migrations/__pycache__
+/vehicles/migrations/__pycache__
