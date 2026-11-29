@@ -23,11 +23,8 @@ def test_brand_to_python_from_string():
     assert BrandField().to_python("Ferrari") == Brand(name="Ferrari")
 
 def test_brand_31_chars_value_error():
-    assert Brand('Ferrari123456789123456789123456') == Brand(name='Ferrari123456789123456789123456')
-
-def test_brand_30_chars_value_error():
     with pytest.raises(ValueError):
-        Brand("Ferrari12345678912345678912345")
+        Brand('Ferrari123456789123456789123456')
 
 def test_first_char_not_letter():
     with pytest.raises(ValueError):
