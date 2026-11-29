@@ -28,6 +28,9 @@ urlpatterns = [
     # path('docs/', include_docs_urls(title=API_TITLE, description=API_DESCRIPTION)),
     path('schema/', get_schema_view(title=API_TITLE)),
     path('api/v1/vehicles/', include('vehicles.urls')),
+    path('api-auth/', include('rest_framework.urls')),
+    path('api/v1/auth/', include('dj_rest_auth.urls')),
+    path('api/v1/auth/registration/', include('dj_rest_auth.registration.urls')),
 
 
     path('api/schema/', SpectacularAPIView.as_view(), name='schema'),
