@@ -1,5 +1,5 @@
 from django.core.exceptions import ValidationError
-
+import pytest
 
 def validate_brand(value: str) -> None:
     if len(value) == 0:

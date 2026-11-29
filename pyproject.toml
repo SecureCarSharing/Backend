@@ -1,0 +1,13 @@
+[tool.coverage.run]
+source = ["vehicles"]
+branch = true
+omit = ["*/migrations/*", "*/tests/*"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+
+[dependency-groups]
+dev = [
+    "pytest-cov>=7.1.0",
+]

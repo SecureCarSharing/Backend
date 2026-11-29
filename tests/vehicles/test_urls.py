@@ -56,7 +56,7 @@ def test_create_duplicate_place(client):
     response = client.post(reverse("vehicles-list"), VALID_DATA, content_type=JSON)
     assert response.status_code == 400
     assert "plate" in response.json()
-    assert Vehicle.objects.count() == 0
+    assert Vehicle.objects.count() == 1
 
 @pytest.mark.django_db
 def test_update_partial(client):
