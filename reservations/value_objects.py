@@ -9,7 +9,7 @@ from valid8 import validate
 class Money:
     value_in_cents: int
 
-    __max_value = 100_000_000
+    __max_value = 1_000_000
 
     def __post_init__(self):
         check_type(self.value_in_cents, int)
@@ -23,7 +23,7 @@ class Money:
 class Minutes:
     value: int
 
-    __max_value = 365 * 24 * 60
+    __max_value = 7 * 24 * 60
 
     def __post_init__(self):
         check_type(self.value, int)

@@ -13,12 +13,12 @@ START = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
 
 # Money
 def test_money_format():
-    wrong_values = [-1, 100_000_001]
+    wrong_values = [-1, 1_000_001]
     for value in wrong_values:
         with pytest.raises(ValidationError):
             Money(value)
 
-    correct_values = [0, 1234, 100_000_000]
+    correct_values = [0, 1234, 1_000_000]
     for value in correct_values:
         assert Money(value).value_in_cents == value
 
@@ -42,12 +42,12 @@ def test_money_is_immutable():
 
 # Minutes
 def test_minutes_format():
-    wrong_values = [-1, 525_601]
+    wrong_values = [-1, 10_081]
     for value in wrong_values:
         with pytest.raises(ValidationError):
             Minutes(value)
 
-    correct_values = [0, 90, 525_600]
+    correct_values = [0, 90, 10_080]
     for value in correct_values:
         assert Minutes(value).value == value
 
@@ -88,9 +88,10 @@ def test_billable_minutes_end_must_be_after_start():
             billable_minutes(START, START + duration)
 
 
-def test_billable_minutes_more_than_one_year():
+def test_billable_minutes_at_most_one_week():
+    assert billable_minutes(START, START + timedelta(days=7)) == Minutes(10_080)
     with pytest.raises(ValidationError):
-        billable_minutes(START, START + timedelta(days=366))
+        billable_minutes(START, START + timedelta(days=7, seconds=1))
 
 
 def test_billable_minutes_wrong_type():
@@ -107,7 +108,7 @@ def test_compute_price_with_default_tariff():
 
 def test_compute_price_too_high():
     with pytest.raises(ValidationError):
-        compute_price(Tariff(Money(1000)), Minutes(525_600))
+        compute_price(Tariff(Money(1000)), Minutes(10_080))
 
 
 def test_compute_price_wrong_type():
