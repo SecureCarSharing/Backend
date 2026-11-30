@@ -122,8 +122,8 @@ class CustomUserDetailsSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = UserModel
-        fields = ("pk", "name", "surname", "email", "phone")
-        read_only_fields = ("pk", "email")
+        fields = ("name", "surname", "email", "phone")
+        read_only_fields = ("email",)
 
     def validate_name(self, value: str) -> str:
         try:
