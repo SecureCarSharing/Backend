@@ -1,5 +1,6 @@
 import dataclasses
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 from typeguard import TypeCheckError
@@ -29,7 +30,14 @@ def test_money_wrong_type():
             Money(value)
 
 
+def test_money_rejects_bool():
+    for value in [True, False]:
+        with pytest.raises(ValidationError):
+            Money(value)
+
+
 def test_money_str():
+    assert str(Money(1_000_000)) == '10000.00'
     assert str(Money(1234)) == '12.34'
     assert str(Money(5)) == '0.05'
     assert str(Money(0)) == '0.00'
@@ -53,8 +61,14 @@ def test_minutes_format():
 
 
 def test_minutes_wrong_type():
-    for value in [1.0, '5']:
+    for value in [1.0, '5', None]:
         with pytest.raises(TypeCheckError):
+            Minutes(value)
+
+
+def test_minutes_rejects_bool():
+    for value in [True, False]:
+        with pytest.raises(ValidationError):
             Minutes(value)
 
 
@@ -63,9 +77,13 @@ def test_default_tariff():
     assert DEFAULT_TARIFF.per_minute == Money(25)
 
 
-def test_tariff_cannot_be_free():
-    with pytest.raises(ValidationError):
-        Tariff(Money(0))
+def test_tariff_format():
+    for cents in [0, 100]:
+        with pytest.raises(ValidationError):
+            Tariff(Money(cents))
+
+    for cents in [1, 25, 99]:
+        assert Tariff(Money(cents)).per_minute == Money(cents)
 
 
 def test_tariff_wrong_type():
@@ -89,14 +107,33 @@ def test_billable_minutes_end_must_be_after_start():
 
 
 def test_billable_minutes_at_most_one_week():
+    assert billable_minutes(START, START + timedelta(days=7, microseconds=-1)) == Minutes(10_080)
     assert billable_minutes(START, START + timedelta(days=7)) == Minutes(10_080)
     with pytest.raises(ValidationError):
         billable_minutes(START, START + timedelta(days=7, seconds=1))
 
 
+def test_billable_minutes_requires_timezone():
+    naive = datetime(2026, 12, 1, 10, 0)
+    wrong_pairs = [(naive, naive + timedelta(minutes=5)), (naive, START), (START, naive + timedelta(hours=1))]
+    for starts_at, ends_at in wrong_pairs:
+        with pytest.raises(ValidationError):
+            billable_minutes(starts_at, ends_at)
+
+
+def test_billable_minutes_across_daylight_saving_change():
+    rome = ZoneInfo('Europe/Rome')
+    assert billable_minutes(datetime(2026, 10, 25, 1, 30, tzinfo=rome),
+                            datetime(2026, 10, 25, 3, 30, tzinfo=rome)) == Minutes(180)
+    assert billable_minutes(datetime(2026, 3, 29, 1, 30, tzinfo=rome),
+                            datetime(2026, 3, 29, 3, 30, tzinfo=rome)) == Minutes(60)
+
+
 def test_billable_minutes_wrong_type():
     with pytest.raises(TypeCheckError):
         billable_minutes('2026-12-01 10:00', START)
+    with pytest.raises(TypeCheckError):
+        billable_minutes(START, '2026-12-01 11:00')
 
 
 # compute_price
@@ -106,11 +143,12 @@ def test_compute_price_with_default_tariff():
     assert compute_price(DEFAULT_TARIFF, Minutes(10)) == Money(250)
 
 
-def test_compute_price_too_high():
-    with pytest.raises(ValidationError):
-        compute_price(Tariff(Money(1000)), Minutes(10_080))
+def test_compute_price_at_max():
+    assert compute_price(Tariff(Money(99)), Minutes(10_080)) == Money(997_920)
 
 
 def test_compute_price_wrong_type():
     with pytest.raises(TypeCheckError):
         compute_price(DEFAULT_TARIFF, 10)
+    with pytest.raises(TypeCheckError):
+        compute_price(Money(25), Minutes(1))
