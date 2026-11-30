@@ -1,5 +1,5 @@
 [tool.coverage.run]
-source = ["vehicles"]
+source = ["vehicles", "reservations"]
 branch = true
 omit = ["*/migrations/*", "*/tests/*"]
 
