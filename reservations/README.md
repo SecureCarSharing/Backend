@@ -57,11 +57,42 @@ Nei messaggi d'errore non rimandate indietro l'input dell'utente.
 Non modificate `models.py` né le migration senza dirlo nel gruppo. Se serve un campo nuovo, lo concordiamo e facciamo una 0004.
 Gli esempi da copiare sono `start()` in `models.py` e i suoi test in `tests/reservations/test_models.py`.
 
+## API (punto 2)
+Tutte richiedono il token: header `Authorization: Token <key>`. Senza token o con un token non valido → **401**.
+
+### Prenotare un veicolo
+`POST /api/v1/reservations/` con body `{"vehicle": 3}`. Gli altri campi inviati vengono ignorati: utente, indirizzo di partenza, stato e tariffa li decide il server.
+
+| Caso | Risposta |
+|---|---|
+| ok | **201** + la prenotazione (sotto) |
+| veicolo inesistente o non valido | **400** `{"vehicle": ["Invalid vehicle."]}` |
+| veicolo già prenotato, oppure l'utente ha già una prenotazione aperta | **409** `{"detail": "Vehicle or user already has an open reservation."}` |
+
+Prima di inserire, le RESERVED scadute (più di 2 minuti) di quell'utente o di quel veicolo diventano CANCELLED.
+
+### Avviare la corsa
+`PATCH /api/v1/reservations/<id>/start/`, body vuoto (un eventuale body viene ignorato; anche PUT funziona allo stesso modo).
+
+| Caso | Risposta |
+|---|---|
+| ok | **200** + la prenotazione con `status: "ACTIVE"` e `starts_at` |
+| prenotazione di un altro utente o inesistente | **404** |
+| già avviata, annullata o scaduta | **409** `{"detail": "Reservation cannot be started."}` |
+
+### La prenotazione nelle risposte
+```json
+{"id": 7, "vehicle": 3, "status": "RESERVED", "starts_at": null, "ends_at": null,
+ "pickup_address": {"street": "Via Roma 1", "city": "Milano", "zip_code": "20100"},
+ "dropoff_address": null, "cents_per_minute": 25, "total_cents": null,
+ "created_at": "2026-12-01T10:00:00Z"}
+```
+
 ## Chi fa cosa
 Ognuno scrive il codice del proprio punto, tutto dentro `reservations/`.
 
 ### Francesco M. (punti 2 e 3)
-Modello, vincoli, `start()`, prezzo. Prossimi: `serializers.py`, `views.py`, `urls.py` con prenotazione (`POST /api/v1/reservations/`) e avvio (`PATCH /api/v1/reservations/<id>/start/`).
+Modello, vincoli, `start()`, prezzo, API di prenotazione e avvio (vedi "API" qui sotto).
 
 ### Ilenia (punti 5 e 8)
 - Prenotazioni dell'utente: `Reservation.objects.filter(user=request.user)`. Una prenotazione di un altro deve dare **404**, non 403: basta filtrare il queryset.
