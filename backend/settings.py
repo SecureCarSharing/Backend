@@ -50,7 +50,7 @@ INSTALLED_APPS = [
     'drf_spectacular',
     "django_filters",
 
-    #'reservations.apps.ReservationConfig',
+    'reservations.apps.ReservationConfig',
     'vehicles.apps.VehicleConfig',
     'users.apps.UsersConfig',
 ]
