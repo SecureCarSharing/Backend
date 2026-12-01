@@ -9,11 +9,11 @@ def validate_cents(value) -> None:
     try:
         Money(value)
     except (valid8.ValidationError, TypeCheckError) as e:
-        raise ValidationError('Importo non valido.') from e
+        raise ValidationError('Invalid amount.') from e
 
 
 def validate_tariff(value) -> None:
     try:
         Tariff(Money(value))
     except (valid8.ValidationError, TypeCheckError) as e:
-        raise ValidationError('Tariffa non valida.') from e
+        raise ValidationError('Invalid tariff.') from e
