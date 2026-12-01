@@ -2,9 +2,11 @@ import pytest
 
 from django.contrib.auth import get_user_model
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
+from reservations.models import Reservation
 from vehicles.models import Vehicle
 
 ADDRESS = {"street": "Via Roma 1", "city": "Milano", "zip_code": "20100"}
@@ -36,6 +38,12 @@ def admin_client(db):
     client = APIClient()
     client.force_authenticate(UserModel.objects.create_user(username="admin", password="x", is_staff=True))
     return client
+
+
+def book(vehicle, **changes):
+    user = UserModel.objects.create_user(username=f"booker{vehicle.pk}", password="x")
+    data = {"user": user, "vehicle": vehicle, "pickup_address": ADDRESS, "cents_per_minute": 25}
+    return Reservation.objects.create(**{**data, **changes})
 
 
 def admin_list_url():
@@ -92,6 +100,28 @@ def test_customer_endpoint_is_read_only(user_client):
     assert Vehicle.objects.get(pk=v.pk).model.name == "Panda"
 
 
+@pytest.mark.django_db
+def test_list_shows_only_available(user_client):
+    free = Vehicle.objects.create(**VALID_DATA)
+    reserved = Vehicle.objects.create(**{**VALID_DATA, "plate": "AB 124 CD"})
+    active = Vehicle.objects.create(**{**VALID_DATA, "plate": "AB 125 CD"})
+    book(reserved)
+    book(active, status="ACTIVE", starts_at=timezone.now())
+
+    response = user_client.get(reverse("vehicles-list"))
+    assert response.status_code == status.HTTP_200_OK
+    assert [v["id"] for v in response.json()] == [free.pk]
+
+
+@pytest.mark.django_db
+def test_detail_of_busy_vehicle_is_not_found(user_client):
+    v = Vehicle.objects.create(**VALID_DATA)
+    book(v)
+
+    response = user_client.get(reverse("vehicles-detail", kwargs={"pk": v.pk}))
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
 # Admin endpoint
 
 @pytest.mark.django_db
@@ -112,6 +142,17 @@ def test_admin_list_filter_by_brand(admin_client):
     response = admin_client.get(admin_list_url(), {"brand": "opel"})
     assert response.status_code == status.HTTP_200_OK
     assert [v["plate"] for v in response.json()] == ["AB 124 CD"]
+
+
+@pytest.mark.django_db
+def test_admin_list_includes_busy_vehicles(admin_client):
+    free = Vehicle.objects.create(**VALID_DATA)
+    busy = Vehicle.objects.create(**{**VALID_DATA, "plate": "AB 124 CD"})
+    book(busy, status="ACTIVE", starts_at=timezone.now())
+
+    response = admin_client.get(admin_list_url())
+    assert response.status_code == status.HTTP_200_OK
+    assert [v["id"] for v in response.json()] == [free.pk, busy.pk]
 
 
 @pytest.mark.django_db

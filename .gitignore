@@ -21,3 +21,4 @@ tests/vehicles/__pycache__/test_models.cpython-313-pytest-9.2.0.pyc
 /reservations/__pycache__
 /reservations/migrations/__pycache__
 /tests/reservations/__pycache__
+/tests/vehicles/__pycache__

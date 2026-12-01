@@ -1,3 +1,4 @@
+from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import viewsets
 from rest_framework.permissions import IsAdminUser, IsAuthenticated
@@ -13,6 +14,9 @@ class VehicleViewSet(viewsets.ReadOnlyModelViewSet):
     permission_classes = [IsAuthenticated]
     filter_backends = [DjangoFilterBackend]
     filterset_class = VehicleFilter
+
+    def get_queryset(self):
+        return Vehicle.objects.available(timezone.now()).order_by('pk')
 
 
 class AdminVehicleViewSet(viewsets.ModelViewSet):
