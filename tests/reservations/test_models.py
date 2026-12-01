@@ -8,7 +8,7 @@ from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 
 from core.value_objects import Address
-from reservations.models import Reservation
+from reservations.models import RESERVATION_TTL, Reservation
 from reservations.value_objects import Money, Tariff
 from vehicles.models import Vehicle
 
@@ -39,8 +39,13 @@ def other_vehicle():
     return Vehicle.objects.create(brand="Fiat", model="500", plate="CD456EF", address=ADDRESS)
 
 
+def reserved(user, vehicle, **changes):
+    data = {"user": user, "vehicle": vehicle, "pickup_address": ADDRESS, "cents_per_minute": 25}
+    return {**data, **changes}
+
+
 def active(user, vehicle, **changes):
-    data = {"user": user, "vehicle": vehicle, "starts_at": START, "pickup_address": ADDRESS, "cents_per_minute": 25}
+    data = reserved(user, vehicle, status="ACTIVE", starts_at=START)
     return {**data, **changes}
 
 
@@ -55,11 +60,12 @@ def cancelled(user, vehicle, **changes):
     return {**data, **changes}
 
 
-def test_create_active(user, vehicle):
-    r = Reservation.objects.create(**active(user, vehicle))
+def test_create_reserved(user, vehicle):
+    r = Reservation.objects.create(**reserved(user, vehicle))
     r.refresh_from_db()
 
-    assert r.status == "ACTIVE"
+    assert r.status == "RESERVED"
+    assert r.starts_at is None
     assert r.ends_at is None
     assert r.dropoff_address is None
     assert r.total_cents is None
@@ -67,8 +73,8 @@ def test_create_active(user, vehicle):
 
 
 def test_str(user, vehicle):
-    r = Reservation(**active(user, vehicle))
-    assert str(r) == "Fiat Panda - AB123CD (ACTIVE)"
+    r = Reservation(**reserved(user, vehicle))
+    assert str(r) == "Fiat Panda - AB123CD (RESERVED)"
 
 
 def test_tariff_and_price(user, vehicle):
@@ -83,31 +89,42 @@ def test_tariff_and_price(user, vehicle):
             r.price(ends_at)
 
 
+def test_price_requires_start(user, vehicle):
+    r = Reservation(**reserved(user, vehicle))
+    with pytest.raises(valid8.ValidationError):
+        r.price(START)
+
+
 def test_missing_tariff(user, vehicle):
-    data = active(user, vehicle)
+    data = reserved(user, vehicle)
     del data["cents_per_minute"]
     with pytest.raises(IntegrityError), transaction.atomic():
         Reservation.objects.create(**data)
 
 
-def test_one_active_per_vehicle(user, other_user, vehicle):
-    Reservation.objects.create(**active(user, vehicle))
-    with pytest.raises(IntegrityError), transaction.atomic():
-        Reservation.objects.create(**active(other_user, vehicle))
+def test_one_open_per_vehicle(user, other_user, vehicle):
+    for first in [reserved, active]:
+        r = Reservation.objects.create(**first(user, vehicle))
+        with pytest.raises(IntegrityError), transaction.atomic():
+            Reservation.objects.create(**reserved(other_user, vehicle))
+        r.delete()
 
 
-def test_one_active_per_user(user, vehicle, other_vehicle):
-    Reservation.objects.create(**active(user, vehicle))
-    with pytest.raises(IntegrityError), transaction.atomic():
-        Reservation.objects.create(**active(user, other_vehicle))
+def test_one_open_per_user(user, vehicle, other_vehicle):
+    for first in [reserved, active]:
+        r = Reservation.objects.create(**first(user, vehicle))
+        with pytest.raises(IntegrityError), transaction.atomic():
+            Reservation.objects.create(**reserved(user, other_vehicle))
+        r.delete()
 
 
 def test_closed_reservations_do_not_block(user, vehicle):
     Reservation.objects.create(**completed(user, vehicle))
     Reservation.objects.create(**cancelled(user, vehicle))
-    Reservation.objects.create(**active(user, vehicle))
+    Reservation.objects.create(**cancelled(user, vehicle, starts_at=None))
+    Reservation.objects.create(**reserved(user, vehicle))
 
-    assert Reservation.objects.count() == 3
+    assert Reservation.objects.count() == 4
 
 
 def test_ends_after_starts(user, vehicle):
@@ -121,10 +138,10 @@ def test_ends_after_starts(user, vehicle):
 def test_tariff_range(user, vehicle):
     for cents in [0, 100]:
         with pytest.raises(IntegrityError), transaction.atomic():
-            Reservation.objects.create(**active(user, vehicle, cents_per_minute=cents))
+            Reservation.objects.create(**reserved(user, vehicle, cents_per_minute=cents))
 
     for cents in [1, 99]:
-        Reservation.objects.create(**active(user, vehicle, cents_per_minute=cents)).delete()
+        Reservation.objects.create(**reserved(user, vehicle, cents_per_minute=cents)).delete()
 
 
 def test_total_max(user, vehicle):
@@ -137,10 +154,16 @@ def test_total_max(user, vehicle):
 def test_status_fields_coherence(user, vehicle):
     later = START + timedelta(minutes=5)
     wrong_data = [
+        reserved(user, vehicle, starts_at=START),
+        reserved(user, vehicle, ends_at=later),
+        reserved(user, vehicle, dropoff_address=DROPOFF),
+        reserved(user, vehicle, total_cents=125),
+        reserved(user, vehicle, status="PAID"),
+        active(user, vehicle, starts_at=None),
         active(user, vehicle, ends_at=later),
         active(user, vehicle, dropoff_address=DROPOFF),
         active(user, vehicle, total_cents=125),
-        active(user, vehicle, status="PAID"),
+        completed(user, vehicle, starts_at=None),
         completed(user, vehicle, ends_at=None),
         completed(user, vehicle, dropoff_address=None),
         completed(user, vehicle, total_cents=None),
@@ -152,9 +175,11 @@ def test_status_fields_coherence(user, vehicle):
             Reservation.objects.create(**data)
 
     correct_data = [
+        reserved(user, vehicle),
         active(user, vehicle),
         completed(user, vehicle),
         cancelled(user, vehicle),
+        cancelled(user, vehicle, starts_at=None),
         cancelled(user, vehicle, dropoff_address=DROPOFF),
     ]
     for data in correct_data:
@@ -162,8 +187,9 @@ def test_status_fields_coherence(user, vehicle):
 
 
 def test_full_clean_valid(user, vehicle):
-    Reservation(**active(user, vehicle)).full_clean()
-    Reservation(**completed(user, vehicle)).full_clean()
+    for data in [reserved(user, vehicle), active(user, vehicle), completed(user, vehicle),
+                 cancelled(user, vehicle, starts_at=None)]:
+        Reservation(**data).full_clean()
 
 
 def test_full_clean_field_errors(user, vehicle):
@@ -172,6 +198,59 @@ def test_full_clean_field_errors(user, vehicle):
         with pytest.raises(ValidationError) as exc:
             Reservation(**completed(user, vehicle, **{field: value})).full_clean()
         assert field in exc.value.message_dict
+
+
+def test_start(user, vehicle):
+    r = Reservation.objects.create(**reserved(user, vehicle))
+    now = r.created_at + RESERVATION_TTL - timedelta(seconds=1)
+
+    r.start(now)
+
+    assert r.status == "ACTIVE"
+    assert r.starts_at == now
+    assert r.updated_at == now
+
+
+def test_start_wrong_status(user, vehicle):
+    for data in [active(user, vehicle), completed(user, vehicle), cancelled(user, vehicle)]:
+        r = Reservation.objects.create(**data)
+        with pytest.raises(valid8.ValidationError):
+            r.start(r.created_at + timedelta(seconds=1))
+        r.refresh_from_db()
+        assert r.status == data["status"]
+        assert r.starts_at == START
+        r.delete()
+
+
+def test_start_expired(user, vehicle):
+    r = Reservation.objects.create(**reserved(user, vehicle))
+    for now in [r.created_at + RESERVATION_TTL, r.created_at + RESERVATION_TTL + timedelta(seconds=1)]:
+        with pytest.raises(valid8.ValidationError):
+            r.start(now)
+    r.refresh_from_db()
+    assert r.status == "RESERVED"
+    assert r.starts_at is None
+
+
+def test_start_before_reservation(user, vehicle):
+    r = Reservation.objects.create(**reserved(user, vehicle))
+    with pytest.raises(valid8.ValidationError):
+        r.start(r.created_at - timedelta(seconds=1))
+    r.refresh_from_db()
+    assert r.status == "RESERVED"
+
+
+def test_start_stale_copy(user, vehicle):
+    first = Reservation.objects.create(**reserved(user, vehicle))
+    second = Reservation.objects.get(pk=first.pk)
+    t = first.created_at + timedelta(seconds=1)
+
+    first.start(t)
+    with pytest.raises(valid8.ValidationError):
+        second.start(t + timedelta(seconds=1))
+
+    second.refresh_from_db()
+    assert second.starts_at == t
 
 
 def test_admin_registered():
