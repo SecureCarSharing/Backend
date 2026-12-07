@@ -1,11 +1,14 @@
 from datetime import timedelta
 
+from django.apps import apps
 from django.conf import settings
-from django.db import models
+from django.db import models, transaction
 from django.db.models import F, Q
+from typeguard import check_type
 from valid8 import validate
 
 from core.fields import AddressField
+from core.value_objects import Address
 from .validators import validate_cents, validate_tariff
 from .value_objects import Money, Tariff, billable_minutes, compute_price
 
@@ -71,4 +74,22 @@ class Reservation(models.Model):
             pk=self.pk, status='RESERVED', created_at__lte=now, created_at__gt=now - RESERVATION_TTL,
         ).update(status='ACTIVE', starts_at=now, updated_at=now)
         validate('reservation', started, equals=1, help_msg='Reservation cannot be started')
+        self.refresh_from_db()
+
+    def end(self, now, dropoff_address):
+        check_type(dropoff_address, Address)
+        final_price = self.price(now)
+        with transaction.atomic():
+            completed = Reservation.objects.filter(
+                pk=self.pk, status=self.Status.ACTIVE,
+            ).update(
+                status=self.Status.COMPLETED,
+                ends_at=now,
+                dropoff_address=dropoff_address,
+                total_cents=final_price.value_in_cents,
+                updated_at=now,
+            )
+            validate('reservation', completed, equals=1, help_msg='Reservation cannot be ended')
+            vehicle_model = apps.get_model('vehicles', 'Vehicle')
+            vehicle_model.objects.filter(pk=self.vehicle_id).update(address=dropoff_address)
         self.refresh_from_db()

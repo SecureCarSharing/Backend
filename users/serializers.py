@@ -3,11 +3,13 @@ from allauth.account.models import EmailAddress
 from dj_rest_auth.registration.serializers import RegisterSerializer
 from dj_rest_auth.serializers import LoginSerializer
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from django.db import IntegrityError, transaction
 from django.utils.translation import gettext_lazy as _
 from rest_framework import exceptions, serializers
 
 from .models import UserProfile
+from .permissions import ALL_ROLES, ROLE_ADMIN, get_user_roles
 from .value_objects import Email, PersonName, PhoneNumber
 
 UserModel = get_user_model()
@@ -119,11 +121,15 @@ class CustomUserDetailsSerializer(serializers.ModelSerializer):
     name = serializers.CharField(source="first_name", min_length=2, max_length=50)
     surname = serializers.CharField(source="last_name", min_length=2, max_length=50)
     phone = serializers.CharField(required=False, min_length=8, max_length=14, trim_whitespace=False)
+    roles = serializers.SerializerMethodField()
 
     class Meta:
         model = UserModel
-        fields = ("name", "surname", "email", "phone")
-        read_only_fields = ("email",)
+        fields = ("name", "surname", "email", "phone", "roles")
+        read_only_fields = ("email", "roles")
+
+    def get_roles(self, instance) -> list[str]:
+        return get_user_roles(instance)
 
     def validate_name(self, value: str) -> str:
         try:
@@ -158,4 +164,75 @@ class CustomUserDetailsSerializer(serializers.ModelSerializer):
                     user=instance,
                     defaults={"phone": PhoneNumber(phone)},
                 )
+        return instance
+
+
+class AdminUserSerializer(serializers.ModelSerializer):
+    name = serializers.CharField(source="first_name", read_only=True)
+    surname = serializers.CharField(source="last_name", read_only=True)
+    phone = serializers.SerializerMethodField()
+    roles = serializers.ListField(
+        child=serializers.ChoiceField(choices=ALL_ROLES),
+        required=False,
+    )
+
+    class Meta:
+        model = UserModel
+        fields = ("id", "name", "surname", "email", "phone", "is_active", "roles")
+        read_only_fields = ("id", "name", "surname", "email", "phone")
+
+    def get_phone(self, instance) -> str | None:
+        profile = getattr(instance, "profile", None)
+        return str(profile.phone) if profile and profile.phone else None
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data["roles"] = get_user_roles(instance)
+        return data
+
+    def validate(self, attrs):
+        request = self.context.get("request")
+        actor = getattr(request, "user", None)
+        actor_roles = set(get_user_roles(actor))
+        actor_is_admin = ROLE_ADMIN in actor_roles
+
+        target = self.instance
+        if target is not None:
+            target_roles = set(get_user_roles(target))
+            if ROLE_ADMIN in target_roles and not actor_is_admin:
+                raise exceptions.PermissionDenied(
+                    "Only Admin users can modify an Admin account."
+                )
+            if "roles" in attrs:
+                new_roles = set(attrs["roles"])
+                if not actor_is_admin and (
+                    ROLE_ADMIN in new_roles or ROLE_ADMIN in target_roles
+                ):
+                    raise exceptions.PermissionDenied(
+                        "Only Admin users can assign or revoke the ADMIN role."
+                    )
+                if actor is not None and actor.pk == target.pk and ROLE_ADMIN in target_roles and ROLE_ADMIN not in new_roles:
+                    raise serializers.ValidationError(
+                        {"roles": ["Cannot revoke your own ADMIN role."]}
+                    )
+            if "is_active" in attrs and actor is not None and actor.pk == target.pk and not attrs["is_active"]:
+                raise serializers.ValidationError(
+                    {"is_active": ["Cannot deactivate your own account."]}
+                )
+        return attrs
+
+    def update(self, instance, validated_data):
+        roles = validated_data.pop("roles", None)
+        with transaction.atomic():
+            if "is_active" in validated_data:
+                instance.is_active = validated_data["is_active"]
+                instance.save(update_fields=["is_active"])
+            if roles is not None:
+                unique_roles = sorted(set(roles))
+                managed_groups = [
+                    Group.objects.get_or_create(name=role)[0] for role in unique_roles
+                ]
+                instance.groups.remove(*Group.objects.filter(name__in=ALL_ROLES))
+                if managed_groups:
+                    instance.groups.add(*managed_groups)
         return instance
