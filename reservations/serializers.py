@@ -1,9 +1,11 @@
+from django.contrib.auth import get_user_model
 from rest_framework import serializers
 
 from core.serializers import AddressSerializerField
 from vehicles.models import Vehicle
 from vehicles.serializer import VehicleSerializer
 from .models import Reservation
+from .validators import validate_tariff
 
 
 class ReservationSerializer(serializers.ModelSerializer):
@@ -19,13 +21,46 @@ class ReservationSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+VEHICLE_ERRORS = {
+    'required': 'Indica il veicolo.',
+    'null': 'Indica il veicolo.',
+    'does_not_exist': 'Veicolo inesistente.',
+    'incorrect_type': 'Veicolo non valido.',
+}
+
+
 class ChangeVehicleSerializer(serializers.Serializer):
+    vehicle = serializers.PrimaryKeyRelatedField(queryset=Vehicle.objects.all(), error_messages=VEHICLE_ERRORS)
+
+
+class ReservationUserSerializer(serializers.ModelSerializer):
+    name = serializers.CharField(source='first_name', read_only=True)
+    surname = serializers.CharField(source='last_name', read_only=True)
+
+    class Meta:
+        model = get_user_model()
+        fields = ['id', 'email', 'name', 'surname']
+        read_only_fields = fields
+
+
+class AdminReservationSerializer(ReservationSerializer):
+    user = ReservationUserSerializer(read_only=True)
+
+    class Meta(ReservationSerializer.Meta):
+        fields = ['id', 'user', *ReservationSerializer.Meta.fields[1:]]
+        read_only_fields = fields
+
+
+class AdminChangeReservationSerializer(serializers.Serializer):
     vehicle = serializers.PrimaryKeyRelatedField(
-        queryset=Vehicle.objects.all(),
-        error_messages={
-            'required': 'Indica il veicolo.',
-            'null': 'Indica il veicolo.',
-            'does_not_exist': 'Veicolo inesistente.',
-            'incorrect_type': 'Veicolo non valido.',
-        },
+        queryset=Vehicle.objects.all(), required=False, error_messages=VEHICLE_ERRORS)
+    cents_per_minute = serializers.IntegerField(
+        required=False, validators=[validate_tariff],
+        error_messages={'invalid': 'Tariffa non valida.', 'null': 'Indica la tariffa.',
+                        'max_string_length': 'Tariffa non valida.'},
     )
+
+    def validate(self, attrs):
+        if not attrs:
+            raise serializers.ValidationError('Indica il veicolo o la tariffa da modificare.')
+        return attrs

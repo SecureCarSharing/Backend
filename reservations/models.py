@@ -100,3 +100,20 @@ class Reservation(models.Model):
         ).update(vehicle=vehicle, pickup_address=vehicle.address, updated_at=now)
         validate('reservation', changed, equals=1, help_msg='Reservation cannot be changed')
         self.refresh_from_db()
+
+    def cancel_by_admin(self, now):
+        cancelled = Reservation.objects.filter(
+            Q(status='RESERVED', created_at__gt=now - RESERVATION_TTL) | Q(status='ACTIVE', starts_at__lt=now),
+            pk=self.pk,
+        ).update(status='CANCELLED', ends_at=now, updated_at=now)
+        validate('reservation', cancelled, equals=1, help_msg='Reservation cannot be cancelled')
+        self.refresh_from_db()
+
+    def change_tariff(self, cents_per_minute, now):
+        Tariff(Money(cents_per_minute))
+        changed = Reservation.objects.filter(
+            Q(status='RESERVED', created_at__lte=now, created_at__gt=now - RESERVATION_TTL) | Q(status='ACTIVE'),
+            pk=self.pk,
+        ).update(cents_per_minute=cents_per_minute, updated_at=now)
+        validate('reservation', changed, equals=1, help_msg='Reservation cannot be changed')
+        self.refresh_from_db()
