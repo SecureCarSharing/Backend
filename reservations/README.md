@@ -57,6 +57,29 @@ Nei messaggi d'errore non rimandate indietro l'input dell'utente.
 Non modificate `models.py` né le migration senza dirlo nel gruppo. Se serve un campo nuovo, lo concordiamo e facciamo una 0004.
 Gli esempi da copiare sono `start()` in `models.py` e i suoi test in `tests/reservations/test_models.py`.
 
+## Le mie prenotazioni: visualizzazione, modifica, annullamento
+Già pronte in `views.py` (`ReservationViewSet`), tutte con login obbligatorio. La prenotazione di un altro utente dà **404**.
+
+| Richiesta | Cosa fa | Errori |
+|---|---|---|
+| `GET /api/v1/reservations/` | le mie prenotazioni, dalla più recente | |
+| `GET /api/v1/reservations/<id>/` | una mia prenotazione | 404 |
+| `PATCH /api/v1/reservations/<id>/` con `{"vehicle": 5}` | cambio veicolo (solo RESERVED non scaduta) | 400 veicolo inesistente, 409 veicolo occupato o prenotazione non modificabile |
+| `PATCH /api/v1/reservations/<id>/cancel/` | annulla (solo RESERVED) | 409 |
+
+- Nessun `DELETE`: una prenotazione annullata resta nello storico come CANCELLED.
+- Il `PATCH` legge solo `vehicle`: `status`, `user`, `total_cents` ecc. nel body vengono ignorati.
+- La risposta è `ReservationSerializer`: veicolo annidato, `expires_at` (solo per RESERVED) e importi in centesimi.
+
+### Scadenza: `Reservation.objects.expire(now)`
+Una RESERVED scaduta resta RESERVED nel database e **blocca ancora** utente e veicolo (vincoli unici), anche se la lista veicoli la mostra libera.
+`expire(now)` la porta a CANCELLED con `ends_at = created_at + RESERVATION_TTL`. La chiamano già la lista/dettaglio (sulle mie) e il cambio veicolo (sul nuovo veicolo).
+**Per la creazione** serve lo stesso prima dell'INSERT, altrimenti chi ha lasciato scadere una prenotazione prende 409 per sempre:
+```python
+Reservation.objects.filter(Q(user=request.user) | Q(vehicle=vehicle)).expire(now)
+```
+Per aggiungere la creazione e l'avvio basta mettere `create()` e `@action(detail=True, methods=['patch']) start` in `ReservationViewSet`: gli URL ci sono già. Per il 409 c'è l'eccezione `Conflict` in `views.py`.
+
 ## Chi fa cosa
 Ognuno scrive il codice del proprio punto, tutto dentro `reservations/`.
 
