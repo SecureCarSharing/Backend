@@ -68,6 +68,7 @@ Stanno nel `ReservationViewSet` di Ilenia (le righe aggiunte al suo file sono sp
 | ok | **201** + la prenotazione (`ReservationSerializer`, come la `GET`) |
 | veicolo mancante, inesistente o non valido | **400** `{"vehicle": ["Veicolo inesistente."]}` (messaggi di `VEHICLE_ERRORS`) |
 | veicolo già prenotato, oppure l'utente ha già una prenotazione aperta | **409** `{"detail": "Il veicolo o l'utente ha già una prenotazione aperta."}` |
+| veicolo cancellato durante la richiesta | **409** `{"detail": "Il veicolo scelto non è disponibile."}` |
 
 Prima di inserire, `expire(now)` chiude le RESERVED scadute di quell'utente e di quel veicolo.
 

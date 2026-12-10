@@ -1,4 +1,5 @@
 import json
+from unittest.mock import patch
 
 import pytest
 from django.contrib.auth import get_user_model
@@ -8,7 +9,7 @@ from rest_framework.status import (HTTP_200_OK, HTTP_201_CREATED, HTTP_400_BAD_R
                                    HTTP_404_NOT_FOUND, HTTP_405_METHOD_NOT_ALLOWED, HTTP_409_CONFLICT)
 from rest_framework.test import APIClient
 
-from reservations.models import RESERVATION_TTL, Reservation
+from reservations.models import RESERVATION_TTL, Reservation, ReservationQuerySet
 from vehicles.models import Vehicle
 
 pytestmark = pytest.mark.django_db
@@ -151,6 +152,28 @@ def test_reservation_expired_of_others_untouched(user, other_user, vehicle, othe
     assert response.status_code == HTTP_201_CREATED
     unrelated.refresh_from_db()
     assert unrelated.status == "RESERVED"
+
+
+def change_vehicle_during_create(change):
+    def expire_then_change(queryset, now):
+        change()
+        return 0
+    return patch.object(ReservationQuerySet, "expire", expire_then_change)
+
+
+def test_reservation_uses_vehicle_address_read_in_transaction(user, vehicle):
+    moved = {"street": "Via Po 2", "city": "Torino", "zip_code": "10100"}
+    with change_vehicle_during_create(lambda: Vehicle.objects.filter(pk=vehicle.pk).update(address=moved)):
+        response = reserve(get_client(user), vehicle)
+    assert response.status_code == HTTP_201_CREATED
+    assert parse(response)["pickup_address"] == moved
+
+
+def test_reservation_vehicle_deleted_during_create_conflict(user, vehicle):
+    with change_vehicle_during_create(lambda: Vehicle.objects.filter(pk=vehicle.pk).delete()):
+        response = reserve(get_client(user), vehicle)
+    assert response.status_code == HTTP_409_CONFLICT
+    assert Reservation.objects.count() == 0
 
 
 def test_reservation_wrong_vehicle_bad_request_without_echo(user):

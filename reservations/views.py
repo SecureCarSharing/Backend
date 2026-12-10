@@ -1,4 +1,5 @@
 import valid8
+from django.core.exceptions import ObjectDoesNotExist
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -54,9 +55,12 @@ class ReservationViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
         try:
             with transaction.atomic():
                 Reservation.objects.filter(Q(user=request.user) | Q(vehicle=vehicle)).expire(now)
+                vehicle.refresh_from_db()
                 reservation = Reservation.objects.create(
                     user=request.user, vehicle=vehicle, pickup_address=vehicle.address,
                     cents_per_minute=DEFAULT_TARIFF.per_minute.value_in_cents)
+        except ObjectDoesNotExist:
+            raise Conflict('Il veicolo scelto non è disponibile.')
         except IntegrityError:
             raise Conflict("Il veicolo o l'utente ha già una prenotazione aperta.")
         return Response(ReservationSerializer(reservation).data, status=status.HTTP_201_CREATED)
