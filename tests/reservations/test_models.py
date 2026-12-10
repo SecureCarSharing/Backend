@@ -6,6 +6,7 @@ from django.contrib import admin
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
+from typeguard import TypeCheckError
 
 from core.value_objects import Address
 from reservations.models import RESERVATION_TTL, Reservation
@@ -255,3 +256,263 @@ def test_start_stale_copy(user, vehicle):
 
 def test_admin_registered():
     assert admin.site.is_registered(Reservation)
+
+
+@pytest.fixture
+def far_vehicle():
+    return Vehicle.objects.create(brand="Fiat", model="Tipo", plate="EF789GH", address=DROPOFF)
+
+
+def created(data, created_at=None):
+    r = Reservation.objects.create(**data)
+    if created_at is not None:
+        Reservation.objects.filter(pk=r.pk).update(created_at=created_at)
+        r.refresh_from_db()
+    return r
+
+
+def test_expires_at(user, vehicle):
+    r = created(reserved(user, vehicle))
+
+    assert r.expires_at == r.created_at + RESERVATION_TTL
+    assert Reservation(**reserved(user, vehicle)).expires_at is None
+    for data in [active(user, vehicle), completed(user, vehicle), cancelled(user, vehicle)]:
+        assert Reservation(**data, created_at=START).expires_at is None
+
+
+def test_expire(user, other_user, vehicle, other_vehicle):
+    now = START + RESERVATION_TTL
+    lapsed = created(reserved(user, vehicle), created_at=START)
+    fresh = created(reserved(other_user, other_vehicle), created_at=START + timedelta(seconds=1))
+
+    assert Reservation.objects.expire(now) == 1
+
+    lapsed.refresh_from_db()
+    fresh.refresh_from_db()
+    assert (lapsed.status, lapsed.ends_at, lapsed.updated_at) == ("CANCELLED", START + RESERVATION_TTL, now)
+    assert (lapsed.starts_at, lapsed.total_cents) == (None, None)
+    assert fresh.status == "RESERVED"
+
+
+def test_expire_frees_user_and_vehicle(user, other_user, vehicle, other_vehicle):
+    created(reserved(user, vehicle), created_at=START)
+
+    Reservation.objects.expire(START + RESERVATION_TTL)
+
+    Reservation.objects.create(**reserved(user, other_vehicle))
+    Reservation.objects.create(**reserved(other_user, vehicle))
+
+
+def test_expire_only_reserved(user, vehicle):
+    for data in [active(user, vehicle), completed(user, vehicle), cancelled(user, vehicle)]:
+        r = created(data, created_at=START)
+        assert Reservation.objects.expire(START + timedelta(days=1)) == 0
+        r.refresh_from_db()
+        assert (r.status, r.ends_at) == (data["status"], data.get("ends_at"))
+        r.delete()
+
+
+def test_expire_respects_filter(user, other_user, vehicle, other_vehicle):
+    mine = created(reserved(user, vehicle), created_at=START)
+    theirs = created(reserved(other_user, other_vehicle), created_at=START)
+
+    assert Reservation.objects.filter(user=user).expire(START + RESERVATION_TTL) == 1
+
+    mine.refresh_from_db()
+    theirs.refresh_from_db()
+    assert (mine.status, theirs.status) == ("CANCELLED", "RESERVED")
+
+
+def test_cancel(user, vehicle):
+    r = created(reserved(user, vehicle))
+    now = r.created_at + timedelta(seconds=1)
+
+    r.cancel(now)
+
+    assert (r.status, r.ends_at, r.updated_at) == ("CANCELLED", now, now)
+    assert (r.starts_at, r.total_cents, r.dropoff_address) == (None, None, None)
+
+
+def test_cancel_wrong_status(user, vehicle):
+    for data in [active(user, vehicle), completed(user, vehicle), cancelled(user, vehicle)]:
+        r = created(data)
+        with pytest.raises(valid8.ValidationError):
+            r.cancel(r.created_at + timedelta(seconds=1))
+        r.refresh_from_db()
+        assert (r.status, r.ends_at) == (data["status"], data.get("ends_at"))
+        r.delete()
+
+
+def test_cancel_stale_copy(user, vehicle):
+    first = created(reserved(user, vehicle))
+    second = Reservation.objects.get(pk=first.pk)
+    t = first.created_at + timedelta(seconds=1)
+
+    first.cancel(t)
+    with pytest.raises(valid8.ValidationError):
+        second.cancel(t + timedelta(seconds=1))
+
+    second.refresh_from_db()
+    assert second.ends_at == t
+
+
+def test_cancel_after_start_from_stale_copy(user, vehicle):
+    first = created(reserved(user, vehicle))
+    second = Reservation.objects.get(pk=first.pk)
+    t = first.created_at + timedelta(seconds=1)
+
+    first.start(t)
+    with pytest.raises(valid8.ValidationError):
+        second.cancel(t + timedelta(seconds=1))
+
+    second.refresh_from_db()
+    assert (second.status, second.starts_at, second.ends_at) == ("ACTIVE", t, None)
+
+
+def test_change_vehicle(user, vehicle, far_vehicle):
+    r = created(reserved(user, vehicle))
+    created_at = r.created_at
+    now = created_at + RESERVATION_TTL - timedelta(seconds=1)
+
+    r.change_vehicle(far_vehicle, now)
+
+    assert (r.vehicle, r.pickup_address, r.status) == (far_vehicle, Address(**DROPOFF), "RESERVED")
+    assert (r.created_at, r.updated_at) == (created_at, now)
+    assert r.expires_at == created_at + RESERVATION_TTL
+
+
+def test_change_vehicle_expired(user, vehicle, far_vehicle):
+    r = created(reserved(user, vehicle))
+    for now in [r.created_at + RESERVATION_TTL, r.created_at + RESERVATION_TTL + timedelta(seconds=1)]:
+        with pytest.raises(valid8.ValidationError):
+            r.change_vehicle(far_vehicle, now)
+    r.refresh_from_db()
+    assert (r.vehicle, r.pickup_address) == (vehicle, Address(**ADDRESS))
+
+
+def test_change_vehicle_before_reservation(user, vehicle, far_vehicle):
+    r = created(reserved(user, vehicle))
+    with pytest.raises(valid8.ValidationError):
+        r.change_vehicle(far_vehicle, r.created_at - timedelta(seconds=1))
+    r.refresh_from_db()
+    assert r.vehicle == vehicle
+
+
+def test_change_vehicle_wrong_status(user, vehicle, far_vehicle):
+    for data in [active(user, vehicle), completed(user, vehicle), cancelled(user, vehicle)]:
+        r = created(data)
+        with pytest.raises(valid8.ValidationError):
+            r.change_vehicle(far_vehicle, r.created_at + timedelta(seconds=1))
+        r.refresh_from_db()
+        assert (r.vehicle, r.status) == (vehicle, data["status"])
+        r.delete()
+
+
+def test_change_to_busy_vehicle(user, other_user, vehicle, other_vehicle):
+    for make in [reserved, active]:
+        r = created(reserved(user, vehicle))
+        other = created(make(other_user, other_vehicle))
+        with pytest.raises(IntegrityError), transaction.atomic():
+            r.change_vehicle(other_vehicle, r.created_at + timedelta(seconds=1))
+        r.refresh_from_db()
+        assert r.vehicle == vehicle
+        r.delete()
+        other.delete()
+
+
+def test_change_to_vehicle_of_expired_reservation(user, other_user, vehicle, other_vehicle):
+    lapsed = created(reserved(other_user, other_vehicle), created_at=START)
+    r = created(reserved(user, vehicle))
+
+    r.change_vehicle(other_vehicle, r.created_at + timedelta(seconds=1))
+
+    lapsed.refresh_from_db()
+    assert r.vehicle == other_vehicle
+    assert (lapsed.status, lapsed.ends_at) == ("CANCELLED", START + RESERVATION_TTL)
+
+
+def test_cancel_by_admin_reserved(user, vehicle):
+    r = created(reserved(user, vehicle))
+    now = r.created_at + timedelta(seconds=1)
+
+    r.cancel_by_admin(now)
+
+    assert (r.status, r.ends_at, r.updated_at) == ("CANCELLED", now, now)
+
+
+def test_cancel_by_admin_ride_in_progress(user, vehicle):
+    r = created(active(user, vehicle))
+    now = START + timedelta(minutes=5)
+
+    r.cancel_by_admin(now)
+
+    assert (r.status, r.starts_at, r.ends_at, r.updated_at) == ("CANCELLED", START, now, now)
+    assert (r.total_cents, r.dropoff_address) == (None, None)
+
+
+def test_cancel_by_admin_ride_needs_end_after_start(user, vehicle):
+    r = created(active(user, vehicle))
+    for now in [START, START - timedelta(seconds=1)]:
+        with pytest.raises(valid8.ValidationError):
+            r.cancel_by_admin(now)
+    r.refresh_from_db()
+    assert (r.status, r.ends_at) == ("ACTIVE", None)
+
+
+def test_cancel_by_admin_expired(user, vehicle):
+    r = created(reserved(user, vehicle))
+    for now in [r.created_at + RESERVATION_TTL, r.created_at + RESERVATION_TTL + timedelta(seconds=1)]:
+        with pytest.raises(valid8.ValidationError):
+            r.cancel_by_admin(now)
+    r.refresh_from_db()
+    assert r.status == "RESERVED"
+
+
+def test_cancel_by_admin_closed(user, vehicle):
+    for data in [completed(user, vehicle), cancelled(user, vehicle)]:
+        r = created(data)
+        with pytest.raises(valid8.ValidationError):
+            r.cancel_by_admin(START + timedelta(days=1))
+        r.refresh_from_db()
+        assert (r.status, r.ends_at, r.total_cents) == (data["status"], data["ends_at"], data.get("total_cents"))
+        r.delete()
+
+
+def test_change_tariff(user, vehicle):
+    for data in [reserved(user, vehicle), active(user, vehicle)]:
+        r = created(data)
+        now = r.created_at + timedelta(seconds=1)
+
+        r.change_tariff(10, now)
+
+        assert (r.cents_per_minute, r.status, r.updated_at) == (10, data.get("status", "RESERVED"), now)
+        assert r.tariff == Tariff(Money(10))
+        r.delete()
+
+
+@pytest.mark.parametrize("cents", [0, 100, -1, True, 2.5, "10", None])
+def test_change_tariff_invalid(user, vehicle, cents):
+    r = created(reserved(user, vehicle))
+    with pytest.raises((valid8.ValidationError, TypeCheckError)):
+        r.change_tariff(cents, r.created_at + timedelta(seconds=1))
+    r.refresh_from_db()
+    assert r.cents_per_minute == 25
+
+
+def test_change_tariff_closed(user, vehicle):
+    for data in [completed(user, vehicle), cancelled(user, vehicle)]:
+        r = created(data)
+        with pytest.raises(valid8.ValidationError):
+            r.change_tariff(10, r.created_at + timedelta(seconds=1))
+        r.refresh_from_db()
+        assert r.cents_per_minute == 25
+        r.delete()
+
+
+def test_change_tariff_out_of_time(user, vehicle):
+    r = created(reserved(user, vehicle))
+    for now in [r.created_at + RESERVATION_TTL, r.created_at - timedelta(seconds=1)]:
+        with pytest.raises(valid8.ValidationError):
+            r.change_tariff(10, now)
+    r.refresh_from_db()
+    assert r.cents_per_minute == 25

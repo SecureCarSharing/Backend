@@ -146,6 +146,13 @@ def test_list_expires_lapsed_reservations(admin_client, mario, panda):
     assert r.ends_at == r.created_at + RESERVATION_TTL
 
 
+def test_status_filter_sees_lapsed_reservations_as_cancelled(admin_client, mario, panda):
+    r = expired(mario, panda)
+
+    assert ids(admin_client.get(list_url(), {"status": "RESERVED"})) == []
+    assert ids(admin_client.get(list_url(), {"status": "CANCELLED"})) == [r.pk]
+
+
 def test_detail(admin_client, mario, panda):
     r = book(mario, panda)
 
@@ -154,6 +161,15 @@ def test_detail(admin_client, mario, panda):
     assert response.json()["user"]["email"] == "mario.rossi@example.com"
     assert admin_client.get(detail_url(r.pk + 1)).status_code == status.HTTP_404_NOT_FOUND
     assert admin_client.get(detail_url("abc")).status_code == status.HTTP_404_NOT_FOUND
+
+
+def test_detail_expires_lapsed_reservation(admin_client, mario, panda):
+    r = expired(mario, panda)
+
+    data = admin_client.get(detail_url(r.pk)).json()
+    assert (data["status"], data["expires_at"]) == ("CANCELLED", None)
+    r.refresh_from_db()
+    assert r.ends_at == r.created_at + RESERVATION_TTL
 
 
 @pytest.mark.parametrize("query", ["mario", "ROSSI", "mario.rossi@", "Mario Rossi", "  rossi  "])
@@ -204,7 +220,8 @@ def test_filters_combine(admin_client, mario, luigi, panda, golf):
     assert ids(admin_client.get(list_url(), {"user": "mario", "vehicle": "panda", "status": "COMPLETED"})) == [target.pk]
 
 
-@pytest.mark.parametrize("params", [{"status": "LOST"}, {"date_from": "20/11/2026"}, {"date_to": "domani"}])
+@pytest.mark.parametrize("params", [{"status": "LOST"}, {"date_from": "20/11/2026"}, {"date_to": "domani"},
+                                    {"user": "x" * 101}, {"vehicle": "x" * 101}])
 def test_invalid_filter_gives_400(admin_client, params):
     assert admin_client.get(list_url(), params).status_code == status.HTTP_400_BAD_REQUEST
 
@@ -230,6 +247,26 @@ def test_change_to_busy_vehicle_gives_409(admin_client, mario, luigi, panda, gol
     assert response.json()["detail"] == "Il veicolo scelto non è disponibile."
     r.refresh_from_db()
     assert r.vehicle == panda
+
+
+def test_change_to_vehicle_of_expired_reservation(admin_client, mario, luigi, panda, golf):
+    r = book(mario, panda)
+    lapsed = expired(luigi, golf)
+
+    response = admin_client.patch(detail_url(r.pk), {"vehicle": golf.pk}, format="json")
+    assert response.status_code == status.HTTP_200_OK, response.content
+    lapsed.refresh_from_db()
+    assert lapsed.status == "CANCELLED"
+    r.refresh_from_db()
+    assert r.vehicle == golf
+
+
+def test_change_tariff_keeps_vehicle_and_expiry(admin_client, mario, panda):
+    r = book(mario, panda)
+
+    data = admin_client.patch(detail_url(r.pk), {"cents_per_minute": 10}, format="json").json()
+    assert data["vehicle"]["id"] == panda.pk
+    assert data["expires_at"] == r.expires_at.isoformat().replace("+00:00", "Z")
 
 
 @pytest.mark.parametrize("make", [ride, finished, expired])
