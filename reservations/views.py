@@ -1,46 +1,130 @@
-from django.shortcuts import get_object_or_404
+import valid8
+from django.db import IntegrityError, transaction
 from django.utils import timezone
-from rest_framework import status
-from rest_framework.permissions import IsAuthenticated
+from django_filters.rest_framework import DjangoFilterBackend
+from drf_spectacular.utils import extend_schema
+from rest_framework import mixins, status, viewsets
+from rest_framework.decorators import action
+from rest_framework.exceptions import APIException
+from rest_framework.permissions import IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
-from rest_framework.views import APIView
 from typeguard import TypeCheckError
-from valid8 import ValidationError as Valid8Error
 
+from .filters import ReservationFilter
 from .models import Reservation
-from .serializers import EndReservationSerializer, ReservationSerializer
+from .serializers import (AdminChangeReservationSerializer, AdminReservationSerializer, ChangeVehicleSerializer,
+                          EndReservationSerializer, ReservationSerializer)
 
 
-class MyReservationListView(APIView):
+class Conflict(APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = 'Operazione non consentita nello stato attuale della prenotazione.'
+    default_code = 'conflict'
+
+
+class ReservationViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
+    serializer_class = ReservationSerializer
     permission_classes = [IsAuthenticated]
 
-    def get(self, request):
-        queryset = Reservation.objects.filter(user=request.user).order_by("-created_at")
-        serializer = ReservationSerializer(queryset, many=True)
-        return Response(serializer.data, status=status.HTTP_200_OK)
+    def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False):
+            return Reservation.objects.none()
+        return (Reservation.objects.filter(user=self.request.user)
+                .select_related('vehicle').order_by('-created_at', '-pk'))
 
+    def _expire_own(self):
+        Reservation.objects.filter(user=self.request.user).expire(timezone.now())
 
-class EndReservationView(APIView):
-    permission_classes = [IsAuthenticated]
+    def list(self, request, *args, **kwargs):
+        self._expire_own()
+        return super().list(request, *args, **kwargs)
 
-    def patch(self, request, pk: int):
-        reservation = get_object_or_404(
-            Reservation.objects.filter(user=request.user),
-            pk=pk,
-        )
-        input_serializer = EndReservationSerializer(data=request.data)
-        input_serializer.is_valid(raise_exception=True)
+    def retrieve(self, request, *args, **kwargs):
+        self._expire_own()
+        return super().retrieve(request, *args, **kwargs)
 
-        dropoff_address = input_serializer.validated_data["dropoff_address"]
+    @extend_schema(request=ChangeVehicleSerializer, responses=ReservationSerializer)
+    def partial_update(self, request, pk=None):
+        reservation = self.get_object()
+        serializer = ChangeVehicleSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
         try:
-            reservation.end(timezone.now(), dropoff_address)
-        except (Valid8Error, TypeCheckError):
-            return Response(
-                {"detail": "Reservation cannot be ended."},
-                status=status.HTTP_409_CONFLICT,
-            )
+            with transaction.atomic():
+                reservation.change_vehicle(serializer.validated_data['vehicle'], timezone.now())
+        except IntegrityError:
+            raise Conflict('Il veicolo scelto non è disponibile.')
+        except (valid8.ValidationError, TypeCheckError):
+            raise Conflict('La prenotazione non può più essere modificata.')
+        return Response(ReservationSerializer(reservation).data)
 
-        return Response(
-            ReservationSerializer(reservation).data,
-            status=status.HTTP_200_OK,
-        )
+    @extend_schema(request=None, responses=ReservationSerializer)
+    @action(detail=True, methods=['patch'])
+    def cancel(self, request, pk=None):
+        reservation = self.get_object()
+        try:
+            reservation.cancel(timezone.now())
+        except (valid8.ValidationError, TypeCheckError):
+            raise Conflict('Si può annullare solo una prenotazione non ancora avviata.')
+        return Response(ReservationSerializer(reservation).data)
+
+    @extend_schema(request=EndReservationSerializer, responses=ReservationSerializer)
+    @action(detail=True, methods=['patch'])
+    def end(self, request, pk=None):
+        reservation = self.get_object()
+        serializer = EndReservationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            reservation.end(timezone.now(), serializer.validated_data['dropoff_address'])
+        except (valid8.ValidationError, TypeCheckError):
+            raise Conflict('La prenotazione non può essere terminata.')
+        return Response(ReservationSerializer(reservation).data)
+
+
+def _or_conflict(change, message):
+    try:
+        change()
+    except (valid8.ValidationError, TypeCheckError):
+        raise Conflict(message)
+
+
+class AdminReservationViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
+    queryset = Reservation.objects.select_related('user', 'vehicle').order_by('-created_at', '-pk')
+    serializer_class = AdminReservationSerializer
+    permission_classes = [IsAdminUser]
+    filter_backends = [DjangoFilterBackend]
+    filterset_class = ReservationFilter
+
+    def list(self, request, *args, **kwargs):
+        Reservation.objects.expire(timezone.now())
+        return super().list(request, *args, **kwargs)
+
+    def retrieve(self, request, *args, **kwargs):
+        Reservation.objects.expire(timezone.now())
+        return super().retrieve(request, *args, **kwargs)
+
+    @extend_schema(request=AdminChangeReservationSerializer, responses=AdminReservationSerializer)
+    def partial_update(self, request, pk=None):
+        reservation = self.get_object()
+        serializer = AdminChangeReservationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        changes = serializer.validated_data
+        now = timezone.now()
+        try:
+            with transaction.atomic():
+                if 'vehicle' in changes:
+                    _or_conflict(lambda: reservation.change_vehicle(changes['vehicle'], now),
+                                 'Il veicolo si può cambiare solo prima dell’avvio e della scadenza.')
+                if 'cents_per_minute' in changes:
+                    _or_conflict(lambda: reservation.change_tariff(changes['cents_per_minute'], now),
+                                 'La tariffa non si può più cambiare: la prenotazione è chiusa.')
+        except IntegrityError:
+            raise Conflict('Il veicolo scelto non è disponibile.')
+        return Response(AdminReservationSerializer(reservation).data)
+
+    @extend_schema(request=None, responses=AdminReservationSerializer)
+    @action(detail=True, methods=['patch'])
+    def cancel(self, request, pk=None):
+        reservation = self.get_object()
+        _or_conflict(lambda: reservation.cancel_by_admin(timezone.now()),
+                     'La prenotazione è già conclusa, annullata o scaduta.')
+        return Response(AdminReservationSerializer(reservation).data)
