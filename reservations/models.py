@@ -13,6 +13,12 @@ OPEN_STATUSES = ('RESERVED', 'ACTIVE')
 RESERVATION_TTL = timedelta(minutes=2)
 
 
+class ReservationQuerySet(models.QuerySet):
+    def expire(self, now):
+        return self.filter(status='RESERVED', created_at__lte=now - RESERVATION_TTL).update(
+            status='CANCELLED', ends_at=F('created_at') + RESERVATION_TTL, updated_at=now)
+
+
 class Reservation(models.Model):
     class Status(models.TextChoices):
         RESERVED = 'RESERVED'
@@ -31,6 +37,8 @@ class Reservation(models.Model):
     total_cents = models.PositiveIntegerField(null=True, blank=True, validators=[validate_cents])
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    objects = ReservationQuerySet.as_manager()
 
     class Meta:
         constraints = [
@@ -62,6 +70,12 @@ class Reservation(models.Model):
     def tariff(self):
         return Tariff(Money(self.cents_per_minute))
 
+    @property
+    def expires_at(self):
+        if self.status != 'RESERVED' or self.created_at is None:
+            return None
+        return self.created_at + RESERVATION_TTL
+
     def price(self, ends_at):
         validate('starts_at', self.starts_at)
         return compute_price(self.tariff, billable_minutes(self.starts_at, ends_at))
@@ -71,4 +85,18 @@ class Reservation(models.Model):
             pk=self.pk, status='RESERVED', created_at__lte=now, created_at__gt=now - RESERVATION_TTL,
         ).update(status='ACTIVE', starts_at=now, updated_at=now)
         validate('reservation', started, equals=1, help_msg='Reservation cannot be started')
+        self.refresh_from_db()
+
+    def cancel(self, now):
+        cancelled = Reservation.objects.filter(pk=self.pk, status='RESERVED').update(
+            status='CANCELLED', ends_at=now, updated_at=now)
+        validate('reservation', cancelled, equals=1, help_msg='Reservation cannot be cancelled')
+        self.refresh_from_db()
+
+    def change_vehicle(self, vehicle, now):
+        Reservation.objects.filter(vehicle=vehicle).expire(now)
+        changed = Reservation.objects.filter(
+            pk=self.pk, status='RESERVED', created_at__lte=now, created_at__gt=now - RESERVATION_TTL,
+        ).update(vehicle=vehicle, pickup_address=vehicle.address, updated_at=now)
+        validate('reservation', changed, equals=1, help_msg='Reservation cannot be changed')
         self.refresh_from_db()
