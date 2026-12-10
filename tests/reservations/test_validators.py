@@ -16,7 +16,7 @@ def test_validate_cents():
 
 
 def test_validate_tariff():
-    wrong_values = [-1, 0, 100, True, '5']
+    wrong_values = [-1, 0, 100, True, '5', 1.5, None]
     for value in wrong_values:
         with pytest.raises(ValidationError):
             validate_tariff(value)

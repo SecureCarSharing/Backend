@@ -36,6 +36,15 @@ def other_vehicle():
     return Vehicle.objects.create(brand="Fiat", model="500", plate="CD456EF", address=ADDRESS)
 
 
+def create_reservation(owner, vehicle):
+    return Reservation.objects.create(user=owner, vehicle=vehicle, pickup_address=ADDRESS, cents_per_minute=25)
+
+
+@pytest.fixture
+def reservation(user, vehicle):
+    return create_reservation(user, vehicle)
+
+
 def get_client(user=None):
     res = APIClient()
     if user is not None:
@@ -62,15 +71,17 @@ def expire(reservation):
     Reservation.objects.filter(pk=reservation.pk).update(created_at=reservation.created_at - RESERVATION_TTL)
 
 
-def test_reservation_anon_user_get_unauthorized(vehicle):
+def test_reservation_anon_user_get_unauthorized(reservation, other_vehicle):
     client = get_client()
     responses = [
-        reserve(client, vehicle),
-        client.patch(reverse("reservations-start", kwargs={"pk": 1})),
+        reserve(client, other_vehicle),
+        client.patch(start_path(reservation)),
     ]
     for response in responses:
         assert response.status_code == HTTP_401_UNAUTHORIZED
-    assert Reservation.objects.count() == 0
+    assert Reservation.objects.count() == 1
+    reservation.refresh_from_db()
+    assert reservation.status == "RESERVED"
 
 
 def test_reservation_invalid_token_unauthorized(vehicle):
@@ -106,7 +117,7 @@ def test_reservation_extra_fields_are_ignored(user, other_user, vehicle):
 
 
 def test_reservation_busy_vehicle_or_user_conflict(other_user, vehicle):
-    Reservation.objects.create(user=other_user, vehicle=vehicle, pickup_address=ADDRESS, cents_per_minute=25)
+    create_reservation(other_user, vehicle)
     free_user = get_user_model().objects.create_user(username="anna", password="Password123!")
     free_vehicle = Vehicle.objects.create(brand="Fiat", model="Uno", plate="EF789GH", address=ADDRESS)
     cases = [
@@ -120,10 +131,8 @@ def test_reservation_busy_vehicle_or_user_conflict(other_user, vehicle):
 
 
 def test_reservation_expired_are_cancelled_on_create(user, other_user, vehicle, other_vehicle):
-    old_of_vehicle = Reservation.objects.create(user=other_user, vehicle=vehicle, pickup_address=ADDRESS,
-                                                cents_per_minute=25)
-    old_of_user = Reservation.objects.create(user=user, vehicle=other_vehicle, pickup_address=ADDRESS,
-                                             cents_per_minute=25)
+    old_of_vehicle = create_reservation(other_user, vehicle)
+    old_of_user = create_reservation(user, other_vehicle)
     expire(old_of_vehicle)
     expire(old_of_user)
     response = reserve(get_client(user), vehicle)
@@ -136,8 +145,7 @@ def test_reservation_expired_are_cancelled_on_create(user, other_user, vehicle, 
 
 
 def test_reservation_expired_of_others_untouched(user, other_user, vehicle, other_vehicle):
-    unrelated = Reservation.objects.create(user=other_user, vehicle=other_vehicle, pickup_address=ADDRESS,
-                                           cents_per_minute=25)
+    unrelated = create_reservation(other_user, other_vehicle)
     expire(unrelated)
     response = reserve(get_client(user), vehicle)
     assert response.status_code == HTTP_201_CREATED
@@ -154,12 +162,13 @@ def test_reservation_wrong_vehicle_bad_request_without_echo(user):
         assert "vehicle" in parse(response)
         if value:
             assert str(value) not in response.content.decode()
+    response = client.post(reverse("reservations-list"), data={}, format="json")
+    assert response.status_code == HTTP_400_BAD_REQUEST
+    assert "vehicle" in parse(response)
     assert Reservation.objects.count() == 0
 
 
-def test_reservation_start(user, vehicle):
-    reservation = Reservation.objects.create(user=user, vehicle=vehicle, pickup_address=ADDRESS,
-                                             cents_per_minute=25)
+def test_reservation_start(user, reservation):
     response = get_client(user).patch(start_path(reservation))
     assert response.status_code == HTTP_200_OK
     obj = parse(response)
@@ -169,9 +178,7 @@ def test_reservation_start(user, vehicle):
     assert reservation.status == "ACTIVE"
 
 
-def test_reservation_start_ignores_body(user, other_user, vehicle):
-    reservation = Reservation.objects.create(user=user, vehicle=vehicle, pickup_address=ADDRESS,
-                                             cents_per_minute=25)
+def test_reservation_start_ignores_body(user, other_user, reservation):
     data = {"status": "COMPLETED", "total_cents": 0, "cents_per_minute": 1, "user": other_user.pk}
     response = get_client(user).patch(start_path(reservation), data=data, format="json")
     assert response.status_code == HTTP_200_OK
@@ -183,8 +190,7 @@ def test_reservation_start_ignores_body(user, other_user, vehicle):
 
 
 def test_reservation_start_not_own_or_missing_not_found(user, other_user, vehicle):
-    reservation = Reservation.objects.create(user=other_user, vehicle=vehicle, pickup_address=ADDRESS,
-                                             cents_per_minute=25)
+    reservation = create_reservation(other_user, vehicle)
     client = get_client(user)
     paths = [start_path(reservation), reverse("reservations-start", kwargs={"pk": reservation.pk + 1})]
     for path in paths:
@@ -195,9 +201,8 @@ def test_reservation_start_not_own_or_missing_not_found(user, other_user, vehicl
 
 
 def test_reservation_start_twice_or_expired_conflict(user, other_user, vehicle, other_vehicle):
-    started = Reservation.objects.create(user=user, vehicle=vehicle, pickup_address=ADDRESS, cents_per_minute=25)
-    expired = Reservation.objects.create(user=other_user, vehicle=other_vehicle, pickup_address=ADDRESS,
-                                         cents_per_minute=25)
+    started = create_reservation(user, vehicle)
+    expired = create_reservation(other_user, other_vehicle)
     assert get_client(user).patch(start_path(started)).status_code == HTTP_200_OK
     expire(expired)
     cases = [(user, started), (other_user, expired)]
@@ -208,9 +213,7 @@ def test_reservation_start_twice_or_expired_conflict(user, other_user, vehicle, 
     assert expired.status == "RESERVED"
 
 
-def test_reservation_start_other_methods_not_allowed(user, vehicle):
-    reservation = Reservation.objects.create(user=user, vehicle=vehicle, pickup_address=ADDRESS,
-                                             cents_per_minute=25)
+def test_reservation_start_other_methods_not_allowed(user, reservation):
     client = get_client(user)
     responses = [client.get(start_path(reservation)), client.delete(start_path(reservation))]
     for response in responses:

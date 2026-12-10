@@ -87,8 +87,10 @@ def test_tariff_format():
 
 
 def test_tariff_wrong_type():
-    with pytest.raises(TypeCheckError):
-        Tariff(25)
+    wrong_values = [25, None, "25"]
+    for value in wrong_values:
+        with pytest.raises(TypeCheckError):
+            Tariff(value)
 
 
 # billable_minutes

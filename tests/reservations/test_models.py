@@ -223,6 +223,15 @@ def test_start_wrong_status(user, vehicle):
         r.delete()
 
 
+def test_start_at_creation_instant(user, vehicle):
+    r = Reservation.objects.create(**reserved(user, vehicle))
+
+    r.start(r.created_at)
+
+    assert r.status == "ACTIVE"
+    assert r.starts_at == r.created_at
+
+
 def test_start_expired(user, vehicle):
     r = Reservation.objects.create(**reserved(user, vehicle))
     for now in [r.created_at + RESERVATION_TTL, r.created_at + RESERVATION_TTL + timedelta(seconds=1)]:
