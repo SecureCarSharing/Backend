@@ -11,11 +11,11 @@ from rest_framework.permissions import IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 from typeguard import TypeCheckError
 
+from .value_objects import DEFAULT_TARIFF
 from .filters import ReservationFilter
 from .models import Reservation
 from .serializers import (AdminChangeReservationSerializer, AdminReservationSerializer, ChangeVehicleSerializer,
                           ReservationSerializer)
-from .value_objects import DEFAULT_TARIFF
 
 
 class Conflict(APIException):

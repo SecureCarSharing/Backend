@@ -10,7 +10,7 @@ Righe aggiunte in `reservations/views.py`, nient'altro cambia:
 | Riga | Cosa | Perché | A cosa si collega |
 |---|---|---|---|
 | `from django.db.models import Q` | import | serve a `create` per chiudere in un'unica query le RESERVED scadute dell'utente **o** del veicolo | `Reservation.objects.filter(...).expire(now)` |
-| `from .value_objects import DEFAULT_TARIFF` | import | la tariffa la decide il server (25 cent/min, punto 3), mai il client | `value_objects.py` (nostro) |
+| `from .value_objects import DEFAULT_TARIFF` | import, messo **prima** di `from .filters ...` | la tariffa la decide il server (25 cent/min, punto 3), mai il client. Sta lì e non dopo l'import dei serializer perché Samuele cambia quella riga in `feat/roles-and-end-reservation`: così il merge non va in conflitto | `value_objects.py` (nostro) |
 | `def create(self, request)` | `POST /api/v1/reservations/` | prenotare un veicolo (punto 2) | il router `SimpleRouter` di `urls.py` lo espone come `reservations-list` senza cambiare `urls.py` |
 | `ChangeVehicleSerializer(data=request.data)` | validazione del body | legge **solo** `vehicle`: utente, stato, indirizzo e tariffa nel body vengono ignorati | serializer di Ilenia, lo stesso del cambio veicolo (400 con i messaggi di `VEHICLE_ERRORS`) |
 | `transaction.atomic()` + `expire(now)` + `objects.create(...)` | scadenza e INSERT nella stessa transazione | una RESERVED scaduta bloccherebbe per sempre utente e veicolo (vincoli unici) | `expire()` di `ReservationQuerySet`, come nel cambio veicolo di Ilenia |
