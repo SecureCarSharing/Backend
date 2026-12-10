@@ -127,8 +127,15 @@ def test_billable_minutes_across_daylight_saving_change():
     rome = ZoneInfo('Europe/Rome')
     assert billable_minutes(datetime(2026, 10, 25, 1, 30, tzinfo=rome),
                             datetime(2026, 10, 25, 3, 30, tzinfo=rome)) == Minutes(180)
+    assert billable_minutes(datetime(2026, 10, 25, 2, 30, tzinfo=rome, fold=0),
+                            datetime(2026, 10, 25, 2, 30, tzinfo=rome, fold=1)) == Minutes(60)
+    assert billable_minutes(datetime(2026, 10, 25, 2, 45, tzinfo=rome, fold=0),
+                            datetime(2026, 10, 25, 2, 15, tzinfo=rome, fold=1)) == Minutes(30)
     assert billable_minutes(datetime(2026, 3, 29, 1, 30, tzinfo=rome),
                             datetime(2026, 3, 29, 3, 30, tzinfo=rome)) == Minutes(60)
+    with pytest.raises(ValidationError):
+        billable_minutes(datetime(2026, 10, 25, 2, 30, tzinfo=rome, fold=1),
+                         datetime(2026, 10, 25, 2, 30, tzinfo=rome, fold=0))
 
 
 def test_billable_minutes_wrong_type():

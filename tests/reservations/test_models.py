@@ -90,10 +90,17 @@ def test_tariff_and_price(user, vehicle):
             r.price(ends_at)
 
 
-def test_price_requires_start(user, vehicle):
-    r = Reservation(**reserved(user, vehicle))
-    with pytest.raises(valid8.ValidationError):
-        r.price(START)
+def test_price_requires_active_with_start(user, vehicle):
+    wrong_reservations = [
+        reserved(user, vehicle),
+        cancelled(user, vehicle),
+        completed(user, vehicle),
+        active(user, vehicle, starts_at=None),
+    ]
+    for data in wrong_reservations:
+        r = Reservation(**data)
+        with pytest.raises(valid8.ValidationError):
+            r.price(START + timedelta(minutes=5))
 
 
 def test_missing_tariff(user, vehicle):

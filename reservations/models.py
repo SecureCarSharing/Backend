@@ -77,6 +77,7 @@ class Reservation(models.Model):
         return self.created_at + RESERVATION_TTL
 
     def price(self, ends_at):
+        validate('status', self.status, equals=self.Status.ACTIVE)
         validate('starts_at', self.starts_at)
         return compute_price(self.tariff, billable_minutes(self.starts_at, ends_at))
 
