@@ -151,5 +151,5 @@ Vehicle.objects.exclude(pk__in=busy)
 ```
 
 ## Da sistemare insieme
-- ⚠️ **Le API dei veicoli funzionano anche senza login.** Un anonimo può fare `DELETE /api/v1/vehicles/1/` e, a cascata, cancella anche le prenotazioni di quel veicolo. Serve `permission_classes` nella view, oppure `DEFAULT_PERMISSION_CLASSES` in `settings.py` (che però vale per tutti).
+- Le API dei veicoli ora chiedono il login (`IsAuthenticated` in `vehicles/views.py`) e il DELETE è solo per l'admin (`IsAdminUser`). Resta la cascata: se l'admin cancella un veicolo o un utente, spariscono anche le sue prenotazioni con gli importi (`on_delete=CASCADE`, D19). `settings.py` non ha ancora `DEFAULT_PERMISSION_CLASSES`.
 - `db.sqlite3` è nel repo pubblico e contiene un token e gli hash delle password. Proposta: toglierlo dal repo e metterlo in `.gitignore`.
