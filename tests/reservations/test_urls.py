@@ -86,7 +86,7 @@ def test_reservation_add_a_new_reservation(user, vehicle):
     assert response.status_code == HTTP_201_CREATED
     obj = parse(response)
     assert obj["status"] == "RESERVED"
-    assert obj["vehicle"] == vehicle.pk
+    assert obj["vehicle"]["id"] == vehicle.pk
     assert obj["pickup_address"] == ADDRESS
     assert obj["cents_per_minute"] == 25
     assert obj["starts_at"] is None
@@ -216,3 +216,9 @@ def test_reservation_start_other_methods_not_allowed(user, vehicle):
     for response in responses:
         assert response.status_code == HTTP_405_METHOD_NOT_ALLOWED
     assert Reservation.objects.filter(pk=reservation.pk, status="RESERVED").exists()
+
+
+def test_reservation_schema_documents_start():
+    response = APIClient().get(reverse("schema"))
+    assert response.status_code == HTTP_200_OK
+    assert "/api/v1/reservations/{id}/start/" in response.content.decode()

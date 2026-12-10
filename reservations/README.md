@@ -57,36 +57,66 @@ Nei messaggi d'errore non rimandate indietro l'input dell'utente.
 Non modificate `models.py` né le migration senza dirlo nel gruppo. Se serve un campo nuovo, lo concordiamo e facciamo una 0004.
 Gli esempi da copiare sono `start()` in `models.py` e i suoi test in `tests/reservations/test_models.py`.
 
-## API (punto 2)
-Tutte richiedono il token: header `Authorization: Token <key>`. Senza token o con un token non valido → **401**.
+## API di prenotazione e avvio (punto 2)
+Stanno nel `ReservationViewSet` di Ilenia (vedi sotto "Modifiche ai file di Ilenia"). Tutte richiedono il token: header `Authorization: Token <key>`. Senza token o con un token non valido → **401**.
 
 ### Prenotare un veicolo
 `POST /api/v1/reservations/` con body `{"vehicle": 3}`. Gli altri campi inviati vengono ignorati: utente, indirizzo di partenza, stato e tariffa li decide il server.
 
 | Caso | Risposta |
 |---|---|
-| ok | **201** + la prenotazione (sotto) |
-| veicolo inesistente o non valido | **400** `{"vehicle": ["Invalid vehicle."]}` |
-| veicolo già prenotato, oppure l'utente ha già una prenotazione aperta | **409** `{"detail": "Vehicle or user already has an open reservation."}` |
+| ok | **201** + la prenotazione (`ReservationSerializer`, come la `GET`) |
+| veicolo mancante, inesistente o non valido | **400** `{"vehicle": ["Veicolo inesistente."]}` (messaggi di `VEHICLE_ERRORS`) |
+| veicolo già prenotato, oppure l'utente ha già una prenotazione aperta | **409** `{"detail": "Il veicolo o l'utente ha già una prenotazione aperta."}` |
 
-Prima di inserire, le RESERVED scadute (più di 2 minuti) di quell'utente o di quel veicolo diventano CANCELLED.
+Prima di inserire, `expire(now)` chiude le RESERVED scadute di quell'utente e di quel veicolo.
 
 ### Avviare la corsa
-`PATCH /api/v1/reservations/<id>/start/`, body vuoto (un eventuale body viene ignorato; anche PUT funziona allo stesso modo).
+`PATCH /api/v1/reservations/<id>/start/`, body vuoto (un eventuale body viene ignorato).
 
 | Caso | Risposta |
 |---|---|
 | ok | **200** + la prenotazione con `status: "ACTIVE"` e `starts_at` |
 | prenotazione di un altro utente o inesistente | **404** |
-| già avviata, annullata o scaduta | **409** `{"detail": "Reservation cannot be started."}` |
+| già avviata, annullata o scaduta | **409** `{"detail": "La prenotazione non si può avviare: è già avviata, chiusa o scaduta."}` |
 
-### La prenotazione nelle risposte
-```json
-{"id": 7, "vehicle": 3, "status": "RESERVED", "starts_at": null, "ends_at": null,
- "pickup_address": {"street": "Via Roma 1", "city": "Milano", "zip_code": "20100"},
- "dropoff_address": null, "cents_per_minute": 25, "total_cents": null,
- "created_at": "2026-12-01T10:00:00Z"}
-```
+## Le mie prenotazioni: visualizzazione, modifica, annullamento
+Già pronte in `views.py` (`ReservationViewSet`), tutte con login obbligatorio. La prenotazione di un altro utente dà **404**.
+
+| Richiesta | Cosa fa | Errori |
+|---|---|---|
+| `GET /api/v1/reservations/` | le mie prenotazioni, dalla più recente | |
+| `GET /api/v1/reservations/<id>/` | una mia prenotazione | 404 |
+| `PATCH /api/v1/reservations/<id>/` con `{"vehicle": 5}` | cambio veicolo (solo RESERVED non scaduta) | 400 veicolo inesistente, 409 veicolo occupato o prenotazione non modificabile |
+| `PATCH /api/v1/reservations/<id>/cancel/` | annulla (solo RESERVED) | 409 |
+
+- Nessun `DELETE`: una prenotazione annullata resta nello storico come CANCELLED.
+- Il `PATCH` legge solo `vehicle`: `status`, `user`, `total_cents` ecc. nel body vengono ignorati.
+- La risposta è `ReservationSerializer`: veicolo annidato, `expires_at` (solo per RESERVED) e importi in centesimi.
+
+### Scadenza: `Reservation.objects.expire(now)`
+Una RESERVED scaduta resta RESERVED nel database e **blocca ancora** utente e veicolo (vincoli unici), anche se la lista veicoli la mostra libera.
+`expire(now)` la porta a CANCELLED con `ends_at = created_at + RESERVATION_TTL`. La chiamano già la lista/dettaglio (sulle mie) e il cambio veicolo (sul nuovo veicolo).
+La chiama anche la creazione, prima dell'INSERT, altrimenti chi ha lasciato scadere una prenotazione prenderebbe 409 per sempre.
+
+## Gestione prenotazioni (admin)
+`AdminReservationViewSet` in `views.py`, solo per lo staff (`IsAdminUser`, come `/api/v1/admin/vehicles/`): un utente normale prende **403**.
+
+| Richiesta | Cosa fa | Errori |
+|---|---|---|
+| `GET /api/v1/admin/reservations/` | tutte le prenotazioni, dalla più recente, con `user` (`id`, `email`, `name`, `surname`) | 400 filtro non valido |
+| `GET /api/v1/admin/reservations/<id>/` | una prenotazione qualsiasi | 404 |
+| `PATCH /api/v1/admin/reservations/<id>/` con `{"vehicle": 5}` e/o `{"cents_per_minute": 20}` | cambio veicolo (solo RESERVED non scaduta) e/o tariffa (RESERVED non scaduta o ACTIVE) | 400 dati non validi, 409 veicolo occupato o prenotazione chiusa |
+| `PATCH /api/v1/admin/reservations/<id>/cancel/` | annulla una RESERVED non scaduta **o una ACTIVE**: `ends_at=now`, `total_cents` vuoto (nessun addebito) | 409 |
+
+Filtri della lista (query string, combinabili, in `filters.py`):
+- `user`: email, nome o cognome; ogni parola deve comparire (`?user=Mario Rossi`).
+- `vehicle`: targa, marca o modello; anche la targa con spazi o trattini (`?vehicle=AB 123 CD`).
+- `status`: `RESERVED`, `ACTIVE`, `COMPLETED`, `CANCELLED`.
+- `date_from`, `date_to`: giorno di prenotazione (`created_at`) in formato `AAAA-MM-GG`, estremi inclusi, in UTC.
+
+Se nel `PATCH` ci sono sia veicolo sia tariffa, o passano entrambi o nessuno. La nuova tariffa vale per tutta la corsa, perché il prezzo si calcola alla fine.
+In `models.py` ci sono due metodi nuovi, senza migration: `cancel_by_admin(now)` e `change_tariff(cents, now)`, entrambi con la regola d'oro.
 
 ## Chi fa cosa
 Ognuno scrive il codice del proprio punto, tutto dentro `reservations/`.

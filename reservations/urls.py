@@ -1,8 +1,9 @@
-from django.urls import path
+from rest_framework.routers import SimpleRouter
 
-from reservations.views import ReservationCreate, ReservationStart
+from reservations.views import ReservationViewSet
 
-urlpatterns = [
-    path('', ReservationCreate.as_view(), name='reservations-list'),
-    path('<int:pk>/start/', ReservationStart.as_view(), name='reservations-start'),
-]
+router = SimpleRouter()
+
+router.register('', ReservationViewSet, basename='reservations')
+
+urlpatterns = router.urls
