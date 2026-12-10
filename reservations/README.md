@@ -58,7 +58,7 @@ Non modificate `models.py` né le migration senza dirlo nel gruppo. Se serve un 
 Gli esempi da copiare sono `start()` in `models.py` e i suoi test in `tests/reservations/test_models.py`.
 
 ## API di prenotazione e avvio (punto 2)
-Stanno nel `ReservationViewSet` di Ilenia (vedi sotto "Modifiche ai file di Ilenia"). Tutte richiedono il token: header `Authorization: Token <key>`. Senza token o con un token non valido → **401**.
+Stanno nel `ReservationViewSet` di Ilenia (le righe aggiunte al suo file sono spiegate in `MODIFICHE_AI_FILE_DEI_COMPAGNI.md`). Tutte richiedono il token: header `Authorization: Token <key>`. Senza token o con un token non valido → **401**.
 
 ### Prenotare un veicolo
 `POST /api/v1/reservations/` con body `{"vehicle": 3}`. Gli altri campi inviati vengono ignorati: utente, indirizzo di partenza, stato e tariffa li decide il server.
@@ -122,7 +122,7 @@ In `models.py` ci sono due metodi nuovi, senza migration: `cancel_by_admin(now)`
 Ognuno scrive il codice del proprio punto, tutto dentro `reservations/`.
 
 ### Francesco M. (punti 2 e 3)
-Modello, vincoli, `start()`, prezzo, API di prenotazione e avvio (vedi "API" qui sotto).
+Modello, vincoli, `start()`, prezzo, API di prenotazione e avvio (vedi "API di prenotazione e avvio" sopra).
 
 ### Ilenia (punti 5 e 8)
 - Prenotazioni dell'utente: `Reservation.objects.filter(user=request.user)`. Una prenotazione di un altro deve dare **404**, non 403: basta filtrare il queryset.
