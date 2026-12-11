@@ -57,6 +57,30 @@ Nei messaggi d'errore non rimandate indietro l'input dell'utente.
 Non modificate `models.py` né le migration senza dirlo nel gruppo. Se serve un campo nuovo, lo concordiamo e facciamo una 0004.
 Gli esempi da copiare sono `start()` in `models.py` e i suoi test in `tests/reservations/test_models.py`.
 
+## API di prenotazione e avvio (punto 2)
+Stanno nel `ReservationViewSet` di Ilenia (le righe aggiunte al suo file sono spiegate in `MODIFICHE_AI_FILE_DEI_COMPAGNI.md`). Tutte richiedono il token: header `Authorization: Token <key>`. Senza token o con un token non valido → **401**.
+
+### Prenotare un veicolo
+`POST /api/v1/reservations/` con body `{"vehicle": 3}`. Gli altri campi inviati vengono ignorati: utente, indirizzo di partenza, stato e tariffa li decide il server.
+
+| Caso | Risposta |
+|---|---|
+| ok | **201** + la prenotazione (`ReservationSerializer`, come la `GET`) |
+| veicolo mancante, inesistente o non valido | **400** `{"vehicle": ["Veicolo inesistente."]}` (messaggi di `VEHICLE_ERRORS`) |
+| veicolo già prenotato, oppure l'utente ha già una prenotazione aperta | **409** `{"detail": "Il veicolo o l'utente ha già una prenotazione aperta."}` |
+| veicolo cancellato durante la richiesta | **409** `{"detail": "Il veicolo scelto non è disponibile."}` |
+
+Prima di inserire, `expire(now)` chiude le RESERVED scadute di quell'utente e di quel veicolo.
+
+### Avviare la corsa
+`PATCH /api/v1/reservations/<id>/start/`, body vuoto (un eventuale body viene ignorato).
+
+| Caso | Risposta |
+|---|---|
+| ok | **200** + la prenotazione con `status: "ACTIVE"` e `starts_at` |
+| prenotazione di un altro utente o inesistente | **404** |
+| già avviata, annullata o scaduta | **409** `{"detail": "La prenotazione non si può avviare: è già avviata, chiusa o scaduta."}` |
+
 ## Le mie prenotazioni: visualizzazione, modifica, annullamento
 Già pronte in `views.py` (`ReservationViewSet`), tutte con login obbligatorio. La prenotazione di un altro utente dà **404**.
 
@@ -74,11 +98,7 @@ Già pronte in `views.py` (`ReservationViewSet`), tutte con login obbligatorio. 
 ### Scadenza: `Reservation.objects.expire(now)`
 Una RESERVED scaduta resta RESERVED nel database e **blocca ancora** utente e veicolo (vincoli unici), anche se la lista veicoli la mostra libera.
 `expire(now)` la porta a CANCELLED con `ends_at = created_at + RESERVATION_TTL`. La chiamano già la lista/dettaglio (sulle mie) e il cambio veicolo (sul nuovo veicolo).
-**Per la creazione** serve lo stesso prima dell'INSERT, altrimenti chi ha lasciato scadere una prenotazione prende 409 per sempre:
-```python
-Reservation.objects.filter(Q(user=request.user) | Q(vehicle=vehicle)).expire(now)
-```
-Per aggiungere la creazione e l'avvio basta mettere `create()` e `@action(detail=True, methods=['patch']) start` in `ReservationViewSet`: gli URL ci sono già. Per il 409 c'è l'eccezione `Conflict` in `views.py`.
+La chiama anche la creazione, prima dell'INSERT, altrimenti chi ha lasciato scadere una prenotazione prenderebbe 409 per sempre.
 
 ## Gestione prenotazioni (admin)
 `AdminReservationViewSet` in `views.py`, solo per lo staff (`IsAdminUser`, come `/api/v1/admin/vehicles/`): un utente normale prende **403**.
@@ -103,7 +123,7 @@ In `models.py` ci sono due metodi nuovi, senza migration: `cancel_by_admin(now)`
 Ognuno scrive il codice del proprio punto, tutto dentro `reservations/`.
 
 ### Francesco M. (punti 2 e 3)
-Modello, vincoli, `start()`, prezzo. Prossimi: `serializers.py`, `views.py`, `urls.py` con prenotazione (`POST /api/v1/reservations/`) e avvio (`PATCH /api/v1/reservations/<id>/start/`).
+Modello, vincoli, `start()`, prezzo, API di prenotazione e avvio (vedi "API di prenotazione e avvio" sopra).
 
 ### Ilenia (punti 5 e 8)
 - Prenotazioni dell'utente: `Reservation.objects.filter(user=request.user)`. Una prenotazione di un altro deve dare **404**, non 403: basta filtrare il queryset.
@@ -132,5 +152,5 @@ Vehicle.objects.exclude(pk__in=busy)
 ```
 
 ## Da sistemare insieme
-- ⚠️ **Le API dei veicoli funzionano anche senza login.** Un anonimo può fare `DELETE /api/v1/vehicles/1/` e, a cascata, cancella anche le prenotazioni di quel veicolo. Serve `permission_classes` nella view, oppure `DEFAULT_PERMISSION_CLASSES` in `settings.py` (che però vale per tutti).
+- Le API dei veicoli ora chiedono il login (`IsAuthenticated` in `vehicles/views.py`) e il DELETE è solo per l'admin (`IsAdminUser`). Resta la cascata: se l'admin cancella un veicolo o un utente, spariscono anche le sue prenotazioni con gli importi (`on_delete=CASCADE`, D19). `settings.py` non ha ancora `DEFAULT_PERMISSION_CLASSES`.
 - `db.sqlite3` è nel repo pubblico e contiene un token e gli hash delle password. Proposta: toglierlo dal repo e metterlo in `.gitignore`.

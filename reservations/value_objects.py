@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from typeguard import check_type, typechecked
+from typeguard import check_type
 from valid8 import validate
 
 
@@ -46,18 +46,22 @@ class Tariff:
 DEFAULT_TARIFF = Tariff(Money(25))
 
 
-@typechecked
 def billable_minutes(starts_at: datetime, ends_at: datetime) -> Minutes:
+    check_type(starts_at, datetime)
+    check_type(ends_at, datetime)
     validate('starts_at', starts_at, custom=lambda v: v.utcoffset() is not None)
     validate('ends_at', ends_at, custom=lambda v: v.utcoffset() is not None)
-    validate('ends_at', ends_at, min_value=starts_at, min_strict=True)
-    duration = ends_at.astimezone(timezone.utc) - starts_at.astimezone(timezone.utc)
+    starts_utc = starts_at.astimezone(timezone.utc)
+    ends_utc = ends_at.astimezone(timezone.utc)
+    validate('ends_at', ends_utc, min_value=starts_utc, min_strict=True)
+    duration = ends_utc - starts_utc
     minutes, rest = divmod(duration, timedelta(minutes=1))
     if rest:
         minutes += 1
     return Minutes(minutes)
 
 
-@typechecked
 def compute_price(tariff: Tariff, minutes: Minutes) -> Money:
+    check_type(tariff, Tariff)
+    check_type(minutes, Minutes)
     return Money(tariff.per_minute.value_in_cents * minutes.value)

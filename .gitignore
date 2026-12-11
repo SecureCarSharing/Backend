@@ -23,3 +23,5 @@ tests/vehicles/__pycache__/test_models.cpython-313-pytest-9.2.0.pyc
 /tests/reservations/__pycache__
 /tests/vehicles/__pycache__
 /.idea
+.coverage
+.idea/Backend.iml

@@ -1,5 +1,7 @@
 import valid8
+from django.core.exceptions import ObjectDoesNotExist
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import extend_schema
@@ -10,6 +12,7 @@ from rest_framework.permissions import IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 from typeguard import TypeCheckError
 
+from .value_objects import DEFAULT_TARIFF
 from .filters import ReservationFilter
 from .models import Reservation
 from .serializers import (AdminChangeReservationSerializer, AdminReservationSerializer, ChangeVehicleSerializer,
@@ -42,6 +45,35 @@ class ReservationViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
     def retrieve(self, request, *args, **kwargs):
         self._expire_own()
         return super().retrieve(request, *args, **kwargs)
+
+    @extend_schema(request=ChangeVehicleSerializer, responses={201: ReservationSerializer})
+    def create(self, request):
+        serializer = ChangeVehicleSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        vehicle = serializer.validated_data['vehicle']
+        now = timezone.now()
+        try:
+            with transaction.atomic():
+                Reservation.objects.filter(Q(user=request.user) | Q(vehicle=vehicle)).expire(now)
+                vehicle.refresh_from_db()
+                reservation = Reservation.objects.create(
+                    user=request.user, vehicle=vehicle, pickup_address=vehicle.address,
+                    cents_per_minute=DEFAULT_TARIFF.per_minute.value_in_cents)
+        except ObjectDoesNotExist:
+            raise Conflict('Il veicolo scelto non è disponibile.')
+        except IntegrityError:
+            raise Conflict("Il veicolo o l'utente ha già una prenotazione aperta.")
+        return Response(ReservationSerializer(reservation).data, status=status.HTTP_201_CREATED)
+
+    @extend_schema(request=None, responses=ReservationSerializer)
+    @action(detail=True, methods=['patch'])
+    def start(self, request, pk=None):
+        reservation = self.get_object()
+        try:
+            reservation.start(timezone.now())
+        except (valid8.ValidationError, TypeCheckError):
+            raise Conflict('La prenotazione non si può avviare: è già avviata, chiusa o scaduta.')
+        return Response(ReservationSerializer(reservation).data)
 
     @extend_schema(request=ChangeVehicleSerializer, responses=ReservationSerializer)
     def partial_update(self, request, pk=None):
