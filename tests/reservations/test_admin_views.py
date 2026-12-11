@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone as dt_timezone
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
@@ -9,6 +10,7 @@ from rest_framework.test import APIClient
 
 from core.value_objects import Address
 from reservations.models import RESERVATION_TTL, Reservation
+from users.permissions import ROLE_ADMIN, ROLE_FM, ROLE_HR
 from vehicles.models import Vehicle
 
 pytestmark = pytest.mark.django_db
@@ -33,8 +35,10 @@ def cancel_url(pk):
 
 @pytest.fixture
 def admin_client():
+    user = UserModel.objects.create_user(username="admin", password="x")
+    user.groups.add(Group.objects.get_or_create(name=ROLE_ADMIN)[0])
     client = APIClient()
-    client.force_authenticate(UserModel.objects.create_user(username="admin", password="x", is_staff=True))
+    client.force_authenticate(user)
     return client
 
 
@@ -107,6 +111,30 @@ def test_regular_user_gets_403_even_on_own_reservation(mario, panda):
     assert client.patch(cancel_url(r.pk)).status_code == status.HTTP_403_FORBIDDEN
     r.refresh_from_db()
     assert (r.status, r.cents_per_minute) == ("RESERVED", 25)
+
+
+@pytest.mark.parametrize("role", [None, ROLE_FM, ROLE_HR])
+def test_non_admin_role_gets_403(mario, panda, role):
+    r = book(mario, panda)
+    staff = UserModel.objects.create_user(username="staff", password="x", is_staff=True)
+    if role is not None:
+        staff.groups.add(Group.objects.get_or_create(name=role)[0])
+    client = APIClient()
+    client.force_authenticate(staff)
+
+    assert client.get(list_url()).status_code == status.HTTP_403_FORBIDDEN
+    assert client.patch(detail_url(r.pk), {"cents_per_minute": 1}, format="json").status_code == 403
+    assert client.patch(cancel_url(r.pk)).status_code == status.HTTP_403_FORBIDDEN
+    r.refresh_from_db()
+    assert (r.status, r.cents_per_minute) == ("RESERVED", 25)
+
+
+def test_superuser_is_admin(mario, panda):
+    r = book(mario, panda)
+    client = APIClient()
+    client.force_authenticate(UserModel.objects.create_superuser(username="root", password="x"))
+
+    assert ids(client.get(list_url())) == [r.pk]
 
 
 def test_no_create_put_or_delete(admin_client, mario, panda):

@@ -2,6 +2,7 @@ from datetime import timedelta
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
@@ -9,6 +10,7 @@ from rest_framework.test import APIClient
 
 from core.value_objects import Address
 from reservations.models import RESERVATION_TTL, Reservation
+from users.permissions import ROLE_ADMIN
 from vehicles.models import Vehicle
 
 pytestmark = pytest.mark.django_db
@@ -141,11 +143,10 @@ def test_list_same_time_newest_id_first(client, mario, panda, golf):
     assert ids(client.get(list_url())) == [second.pk, first.pk]
 
 
-def test_staff_sees_only_own_reservations(mario, luigi, panda, golf):
+def test_admin_sees_only_own_reservations(mario, luigi, panda, golf):
     book(mario, panda)
     own = book(luigi, golf)
-    luigi.is_staff = True
-    luigi.save()
+    luigi.groups.add(Group.objects.get_or_create(name=ROLE_ADMIN)[0])
     client = APIClient()
     client.force_authenticate(luigi)
 

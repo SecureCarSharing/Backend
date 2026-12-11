@@ -8,10 +8,11 @@ from drf_spectacular.utils import extend_schema
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import APIException
-from rest_framework.permissions import IsAdminUser, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from typeguard import TypeCheckError
 
+from users.permissions import IsAdminGroup
 from .value_objects import DEFAULT_TARIFF
 from .filters import ReservationFilter
 from .models import Reservation
@@ -122,7 +123,7 @@ def _or_conflict(change, message):
 class AdminReservationViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
     queryset = Reservation.objects.select_related('user', 'vehicle').order_by('-created_at', '-pk')
     serializer_class = AdminReservationSerializer
-    permission_classes = [IsAdminUser]
+    permission_classes = [IsAdminGroup]
     filter_backends = [DjangoFilterBackend]
     filterset_class = ReservationFilter
 

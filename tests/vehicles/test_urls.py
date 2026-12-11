@@ -1,12 +1,14 @@
 import pytest
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
 from reservations.models import Reservation
+from users.permissions import ROLE_FM
 from vehicles.models import Vehicle
 
 ADDRESS = {"street": "Via Roma 1", "city": "Milano", "zip_code": "20100"}
@@ -35,8 +37,10 @@ def user_client(db):
 
 @pytest.fixture
 def admin_client(db):
+    user = UserModel.objects.create_user(username="admin", password="x")
+    user.groups.add(Group.objects.get_or_create(name=ROLE_FM)[0])
     client = APIClient()
-    client.force_authenticate(UserModel.objects.create_user(username="admin", password="x", is_staff=True))
+    client.force_authenticate(user)
     return client
 
 
